@@ -357,20 +357,31 @@ class _ProfilePageState extends State<ProfilePage> {
                       ),
                       const SizedBox(height: 26),
                       if (wide)
-                        SizedBox(
-                          height:
-                              430, // CHANGE THIS VALUE TO INCREASE BOTH CARD HEIGHTS
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                flex: 1,
-                                child: _profileCard(name, imageUrl),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            // Real measured width of the row, not a guess from
+                            // the window size. LayoutBuilder is fine here
+                            // because it sits OUTSIDE IntrinsicHeight.
+                            // 2/3 column, minus panel border (2) + padding (44).
+                            final personalInnerWidth =
+                                (constraints.maxWidth - 16) * 2 / 3 - 46;
+                            return IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    flex: 1,
+                                    child: _profileCard(name, imageUrl),
+                                  ),
+                                  const SizedBox(width: 16),
+                                  Expanded(
+                                    flex: 2,
+                                    child: _personalCard(personalInnerWidth),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 16),
-                              Expanded(flex: 2, child: _personalCard()),
-                            ],
-                          ),
+                            );
+                          },
                         )
                       else ...[
                         _profileCard(name, imageUrl),
@@ -379,207 +390,12 @@ class _ProfilePageState extends State<ProfilePage> {
                       ],
                       const SizedBox(height: 18),
                       _enrollmentCard(),
-                      const SizedBox(height: 18),
-                      _gazeCalibrationCard(),
                     ],
                   ),
                 ),
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _gazeCalibrationCard() {
-    return _Panel(
-      padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const _PanelHeader(
-            title: 'Gaze Tracking Calibration',
-            subtitle: 'Setup and improve gaze tracking accuracy for exams',
-            icon: Icons.remove_red_eye_outlined,
-          ),
-          Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Calibrate your gaze tracking for accurate exam monitoring. Your calibration improves automatically during exams.',
-                  style: TextStyle(color: _muted, fontSize: 12, height: 1.6),
-                ),
-                const SizedBox(height: 20),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final twoColumns = constraints.maxWidth >= 520;
-                    return twoColumns
-                        ? Row(
-                            children: [
-                              Expanded(child: _calibrationStatusCard('PC')),
-                              const SizedBox(width: 14),
-                              Expanded(child: _calibrationStatusCard('Mobile')),
-                            ],
-                          )
-                        : Column(
-                            children: [
-                              _calibrationStatusCard('PC'),
-                              const SizedBox(height: 14),
-                              _calibrationStatusCard('Mobile'),
-                            ],
-                          );
-                  },
-                ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _loadingCalibrationStatus
-                        ? null
-                        : _startCalibration,
-                    icon: const Icon(Icons.center_focus_strong, size: 17),
-                    label: const Text('Calibrate this device'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _green,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      textStyle: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _calibrationStatusCard(String platform) {
-    final platformKey = platform.toLowerCase();
-    final statusData = decodeStringKeyedMap(_calibrationStatus?[platformKey]);
-
-    final bool isCalibrated = statusData?['calibrated'] == true;
-    final bool needsRecalibration = statusData?['needsRecalibration'] == true;
-    final int? daysOld = statusData?['daysOld'] as int?;
-    final double? accuracy = (statusData?['accuracy'] as num?)?.toDouble();
-    final int? learningSamples = statusData?['learningSampleCount'] as int?;
-
-    final IconData platformIcon = platform == 'PC'
-        ? Icons.computer
-        : Icons.phone_android;
-
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFAFBF9),
-        border: Border.all(color: _line),
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: isCalibrated ? _softGreen : Colors.grey.shade100,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Icon(
-                  platformIcon,
-                  color: isCalibrated ? _green : Colors.grey.shade400,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      platform.toUpperCase(),
-                      style: const TextStyle(
-                        color: _muted,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: .5,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      isCalibrated
-                          ? (needsRecalibration ? 'Needs update' : 'Calibrated')
-                          : 'Not calibrated',
-                      style: TextStyle(
-                        color: isCalibrated
-                            ? (needsRecalibration ? _warn : _green)
-                            : _muted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          if (isCalibrated && accuracy != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-              decoration: BoxDecoration(
-                color: _softGreen,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: const Color(0xFFB9E2CA)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.check_circle_outline,
-                    size: 12,
-                    color: _green,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    'Accuracy: ${accuracy.toStringAsFixed(0)}px',
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: _green,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (daysOld != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Calibrated $daysOld ${daysOld == 1 ? 'day' : 'days'} ago',
-                style: const TextStyle(fontSize: 10, color: _muted),
-              ),
-            ],
-            if (learningSamples != null && learningSamples > 0) ...[
-              const SizedBox(height: 4),
-              Text(
-                '$learningSamples learning samples',
-                style: const TextStyle(fontSize: 10, color: _muted),
-              ),
-            ],
-          ],
         ],
       ),
     );
@@ -685,10 +501,11 @@ class _ProfilePageState extends State<ProfilePage> {
     return _Panel(
       padding: const EdgeInsets.all(26),
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            width: 92,
-            height: 92,
+            width: 75,
+            height: 75,
             padding: const EdgeInsets.all(3),
             decoration: const BoxDecoration(
               color: _green,
@@ -704,7 +521,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   : _avatarFallback(name),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
           Text(
             name.toUpperCase(),
             textAlign: TextAlign.center,
@@ -715,7 +532,7 @@ class _ProfilePageState extends State<ProfilePage> {
               letterSpacing: -.3,
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 5),
           Text(
             _value('studentId', _value('ID', 'Student ID not set')),
             textAlign: TextAlign.center,
@@ -725,7 +542,7 @@ class _ProfilePageState extends State<ProfilePage> {
               fontWeight: FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
             decoration: BoxDecoration(
@@ -750,11 +567,11 @@ class _ProfilePageState extends State<ProfilePage> {
               ],
             ),
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 16),
           const Divider(color: _line, height: 1),
-          const SizedBox(height: 15),
+          const SizedBox(height: 12),
           _miniInfo(Icons.school_outlined, 'Program', _value('program')),
-          const SizedBox(height: 13),
+          const SizedBox(height: 10),
           _miniInfo(
             Icons.calendar_month_outlined,
             'Academic year',
@@ -808,7 +625,7 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _personalCard() {
+  Widget _personalCard([double? knownWidth]) {
     return _Panel(
       padding: EdgeInsets.zero,
       child: Column(
@@ -821,76 +638,177 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           Padding(
             padding: const EdgeInsets.all(22),
-            child: Column(
-              children: [
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final twoColumns = constraints.maxWidth >= 520;
-                    final fieldWidth = twoColumns
-                        ? (constraints.maxWidth - 14) / 2
-                        : constraints.maxWidth;
-                    return Wrap(
-                      spacing: 14,
-                      runSpacing: 16,
-                      children: [
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'DISPLAY NAME',
-                            _value('name', _value('displayName', 'Student')),
-                            Icons.person_outline,
-                          ),
-                        ),
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'STUDENT ID',
-                            _value('studentId', _value('ID')),
-                            Icons.badge_outlined,
-                          ),
-                        ),
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'GENDER',
-                            _value('gender'),
-                            Icons.wc_outlined,
-                          ),
-                        ),
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'CIVIL STATUS',
-                            _value('civilStatus'),
-                            Icons.favorite_border,
-                          ),
-                        ),
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'NATIONALITY',
-                            _value('nationality'),
-                            Icons.flag_outlined,
-                          ),
-                        ),
-                        SizedBox(
-                          width: fieldWidth,
-                          child: _readOnlyField(
-                            'DATE OF BIRTH',
-                            _value('dob'),
-                            Icons.cake_outlined,
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ),
+            child: knownWidth != null
+                ? _personalFields(knownWidth)
+                : LayoutBuilder(
+                    builder: (context, constraints) =>
+                        _personalFields(constraints.maxWidth),
+                  ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _personalFields(double maxWidth) {
+    final twoColumns = maxWidth >= 520;
+    final fieldWidth = twoColumns
+        ? ((maxWidth - 14) / 2).floorToDouble()
+        : maxWidth;
+    return Wrap(
+      spacing: 14,
+      runSpacing: 16,
+      children: [
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField(
+            'NAME',
+            _value('name', _value('displayName', 'Student')),
+            Icons.person_outline,
+          ),
+        ),
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField(
+            'STUDENT ID',
+            _value('studentId', _value('ID')),
+            Icons.badge_outlined,
+          ),
+        ),
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField('GENDER', _value('gender'), Icons.wc_outlined),
+        ),
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField(
+            'CIVIL STATUS',
+            _value('civilStatus'),
+            Icons.favorite_border,
+          ),
+        ),
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField(
+            'NATIONALITY',
+            _value('nationality'),
+            Icons.flag_outlined,
+          ),
+        ),
+        SizedBox(
+          width: fieldWidth,
+          child: _readOnlyField(
+            'DATE OF BIRTH',
+            _value('dob'),
+            Icons.cake_outlined,
+          ),
+        ),
+        // Full-width calibration field spanning 2 columns
+        SizedBox(width: maxWidth, child: _calibrateField()),
+      ],
+    );
+  }
+
+  Widget _calibrateField() {
+    // Get calibration data for both devices
+    final pcData = decodeStringKeyedMap(_calibrationStatus?['pc']);
+    final mobileData = decodeStringKeyedMap(_calibrationStatus?['mobile']);
+
+    final bool pcCalibrated = pcData?['calibrated'] == true;
+    final bool mobileCalibrated = mobileData?['calibrated'] == true;
+    final bool hasAnyCalibration = pcCalibrated || mobileCalibrated;
+
+    // Get accuracy from the calibrated device(s)
+    double? accuracy;
+    if (pcCalibrated && mobileCalibrated) {
+      // Show average if both are calibrated
+      final pcAcc = (pcData?['accuracy'] as num?)?.toDouble() ?? 0;
+      final mobileAcc = (mobileData?['accuracy'] as num?)?.toDouble() ?? 0;
+      accuracy = (pcAcc + mobileAcc) / 2;
+    } else if (pcCalibrated) {
+      accuracy = (pcData?['accuracy'] as num?)?.toDouble();
+    } else if (mobileCalibrated) {
+      accuracy = (mobileData?['accuracy'] as num?)?.toDouble();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _FieldLabel('GAZE CALIBRATION'),
+        InkWell(
+          onTap: _loadingCalibrationStatus ? null : _startCalibration,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: _line),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              children: [
+                // Status indicator circle
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: hasAnyCalibration ? _green : Colors.grey.shade300,
+                    border: Border.all(
+                      color: hasAnyCalibration
+                          ? _green.withOpacity(0.3)
+                          : Colors.grey.shade400,
+                      width: 2,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasAnyCalibration ? 'Calibrated' : 'Not calibrated',
+                        style: TextStyle(
+                          color: hasAnyCalibration ? _green : _muted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (hasAnyCalibration && accuracy != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Accuracy: ${accuracy.toStringAsFixed(0)}px',
+                          style: const TextStyle(fontSize: 10, color: _muted),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Icon(Icons.center_focus_strong, size: 16, color: _green),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  bool _hasCurrentDeviceCalibration() {
+    if (_loadingCalibrationStatus || _calibrationStatus == null) {
+      return false;
+    }
+
+    // Check both PC and mobile platforms for any calibration data
+    for (final platform in ['pc', 'mobile']) {
+      final statusData = decodeStringKeyedMap(_calibrationStatus?[platform]);
+      if (statusData?['calibrated'] == true) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   Widget _readOnlyField(String label, String value, IconData icon) {
