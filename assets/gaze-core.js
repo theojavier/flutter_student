@@ -106,6 +106,20 @@ const GazeCore = (() => {
     };
   }
 
+  function poseDrift(a, b) {
+    const angleDelta = (key) =>
+      Math.atan2(Math.sin(a[key] - b[key]), Math.cos(a[key] - b[key]));
+    return {
+      angle: Math.max(
+        Math.abs(angleDelta("yaw")),
+        Math.abs(angleDelta("pitch")),
+        Math.abs(angleDelta("roll")),
+      ),
+      center: Math.hypot(a.cx - b.cx, a.cy - b.cy),
+      scale: Math.abs(a.scale - b.scale) / Math.max(Math.abs(b.scale), 1e-3),
+    };
+  }
+
   function createFaceInputCropper({
     minimumWidth = 0.72,
     faceWidthScale = 2.2,
@@ -344,9 +358,11 @@ const GazeCore = (() => {
       const z = feats(s, axisModel.quad, axisModel.rng).map((v, j) => {
         if (!j) return 1;
         const t = (v - axisModel.mu[j]) / axisModel.sd[j];
-        return j >= nEye
-          ? Math.max(-HEAD_CLAMP, Math.min(HEAD_CLAMP, t)) * headGain
-          : t;
+        if (j < nEye) return t;
+        const key = HEAD_KEYS[j - nEye];
+        const gain =
+          typeof headGain === "number" ? headGain : (headGain[key] ?? 0);
+        return Math.max(-HEAD_CLAMP, Math.min(HEAD_CLAMP, t)) * gain;
       });
       return z.reduce((sum, v, j) => sum + v * weights[j], 0);
     };
@@ -560,11 +576,16 @@ const GazeCore = (() => {
               )
               .map((r) => {
                 const isGate =
-                  r.gate === true || r.source === "recording-icon-gate";
+                  r.gate === true ||
+                  r.source === "recording-icon-gate" ||
+                  r.source === "recording-icon-position-sweep";
                 return {
                   ...snapshot(r),
                   sx: r.sx,
-                  sy: o.xOnly ? predict(calibrationModel, r).y : r.sy,
+                  sy:
+                    o.xOnly && !isGate
+                      ? predict(calibrationModel, r).y
+                      : r.sy,
                   spot: -1,
                   w: isGate ? o.gateWeight : o.clickWeight,
                   ...(isGate ? { gate: true } : {}),
@@ -586,12 +607,20 @@ const GazeCore = (() => {
         accepted = clicks.length;
         return clicks.length;
       },
+      setXOnly: (value) => {
+        const previous = o.xOnly;
+        o.xOnly = !!value;
+        if (o.xOnly === previous || refit(clicks)) return true;
+        o.xOnly = previous;
+        return false;
+      },
     };
   }
 
   return {
     VERSION,
     extract,
+    poseDrift,
     createFaceInputCropper,
     makeSmoother,
     fit,

@@ -153,23 +153,9 @@ class _ProfileCalibrationPageState extends State<ProfileCalibrationPage> {
       if (success) {
         setState(() => _saving = false);
         widget.onCalibrationSaved?.call();
-        final accuracy = responseData?['accuracy'] as num?;
-        final learningSampleCount =
-            responseData?['learningSampleCount'] as int?;
         final savedCalibration = calibrationData is Map
             ? Map<String, dynamic>.from(calibrationData)
             : null;
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Calibration saved! Accuracy: ${accuracy?.toStringAsFixed(0)}px'
-              '${learningSampleCount != null && learningSampleCount > 0 ? ' • $learningSampleCount learning samples' : ''}',
-            ),
-            backgroundColor: Colors.green,
-            duration: const Duration(seconds: 4),
-          ),
-        );
 
         await _showSessionReport(savedCalibration);
 

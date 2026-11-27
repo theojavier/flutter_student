@@ -218,7 +218,7 @@ class _ClassExamPageState extends State<ClassExamPage> {
   static const Color _bg = Color(0xFFF7F8F6);
   static const Color _ink = Color(0xFF111217);
   static const Color _accent = Color(0xFF087B4F);
-  static const Color _accentDark = Color(0xFF075C3C);
+
   static const Color _accentSoft = Color(0xFFE8F5EB);
   static const Color _line = Color(0xFFDFE2DF);
   static const Color _muted = Color(0xFF6F7276);

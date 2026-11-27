@@ -1,7 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../widgets/pull_to_refresh_shell.dart';
 
@@ -30,14 +29,13 @@ class _ExamResultPageState extends State<ExamResultPage> {
   static const Color _orange = Color(0xFFB88826);
   static const Color _red = Color(0xFFBD2942);
 
-  String? _authUid;
 
   late Future<Map<String, dynamic>> _future;
 
   @override
   void initState() {
     super.initState();
-    _authUid = FirebaseAuth.instance.currentUser?.uid;
+
     _future = _load();
     AppRefresh.tick.addListener(_refreshResult);
   }

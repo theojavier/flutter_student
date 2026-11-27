@@ -5342,9 +5342,14 @@
     <script src="exam-gaze-block.js"></script>
     <script src="gaze-metrics.js"></script>
     <script>
-      const GATE_DELAY_MS = 5000;
+      const GATE_CONFIG = window.examGazeGateConfig || {
+        durationMs: 5000,
+        stageMs: 5000,
+        instructions: [],
+      };
+      const GATE_DELAY_MS = GATE_CONFIG.durationMs;
       const GATE_DEFAULT_TEXT =
-        "Please look at the recording icon to start your exam.";
+        "Look at the recording icon and keep your face steady to start your exam.";
       let gateTimer = null;
       let gateDeadline = 0;
       let gateOpening = false;
@@ -5469,7 +5474,7 @@
           window.fitExamContent();
         });
         
-        console.log("Face verified for 5s → starting exam…");
+        console.log("Face verified through the position-calibration sweep → starting exam…");
         
         // Process gate learning asynchronously (doesn't block exam opening)
         Promise.resolve(gateLearningPromise)
@@ -5496,6 +5501,16 @@
         gateDeadline = Date.now() + GATE_DELAY_MS;
         const message = document.querySelector("#examContentGate p");
         const renderCountdown = () => {
+          const elapsedMs = Math.max(
+            0,
+            GATE_DELAY_MS - (gateDeadline - Date.now()),
+          );
+          const stageIndex = Math.min(
+            GATE_CONFIG.instructions.length - 1,
+            Math.floor(elapsedMs / GATE_CONFIG.stageMs),
+          );
+          const instruction =
+            stageIndex >= 0 ? GATE_CONFIG.instructions[stageIndex] : "";
           const secondsLeft = Math.max(
             0,
             Math.ceil((gateDeadline - Date.now()) / 1000),
@@ -5503,7 +5518,7 @@
           if (message) {
             message.textContent =
               secondsLeft > 0
-                ? `Face verified. Exam starts in ${secondsLeft}s. Keep looking at the recording icon.`
+                ? `Face verified. ${instruction} Exam starts in ${secondsLeft}s.`
                 : GATE_DEFAULT_TEXT;
           }
           if (secondsLeft === 0) openExamFromGate();

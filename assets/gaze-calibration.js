@@ -202,6 +202,9 @@ const HEAD_COMP_DELAY_MS = 450,
   FUSE_TAU_MS = 750;
 const MAX_GAZE_MOVEMENT = IS_MOBILE ? 0.08 : 0.35;
 const MAX_HEAD_MOVEMENT = IS_MOBILE ? 0.18 : 0.28;
+const MAX_CALIBRATION_POSE_DRIFT = 0.18;
+const MAX_CALIBRATION_FACE_CENTER_DRIFT = 0.04;
+const MAX_CALIBRATION_FACE_SCALE_DRIFT = 0.12;
 const MOBILE_COLLECT_SKIP_MS = 1000;
 // Keep calibration and exam camera constraints aligned for each platform.
 const CAM_W = IS_MOBILE ? 1280 : 1920, CAM_H = IS_MOBILE ? 720 : 1080;
@@ -231,6 +234,7 @@ const cal = {
   restartAll: false,
   softRetries: 0,
   softBest: null,
+  referenceHead: null,
   baselineGaze: null,
   baselineHead: null,
   lastFeedback: "",
@@ -279,7 +283,17 @@ function checkRealtimeMovement(s) {
     Math.abs(s.pitch - cal.baselineHead.pitch),
     Math.abs(s.roll - cal.baselineHead.roll),
   );
-  if (headMove > MAX_HEAD_MOVEMENT * 0.7)
+  const poseDrift = cal.referenceHead
+    ? GazeCore.poseDrift(s, cal.referenceHead)
+    : null;
+  const movedFromReference =
+    poseDrift &&
+    (poseDrift.angle > MAX_CALIBRATION_POSE_DRIFT * 0.7 ||
+      poseDrift.center > MAX_CALIBRATION_FACE_CENTER_DRIFT * 0.7 ||
+      poseDrift.scale > MAX_CALIBRATION_FACE_SCALE_DRIFT * 0.7);
+  if (movedFromReference)
+    showFeedback("Return your head and face to the center-dot position.", "error");
+  else if (headMove > MAX_HEAD_MOVEMENT * 0.7)
     showFeedback("Keep your head still!", "error");
   else if (gazeDrift > MAX_GAZE_MOVEMENT * 0.7)
     showFeedback("Keep looking at the dot!", "error");
@@ -319,6 +333,43 @@ function validateSamples(samples) {
     };
 
   return { valid: true };
+}
+
+function validateCalibrationPose(samples, spot) {
+  const medianFeature = (key) => med(samples.map((sample) => sample[key]));
+  const pose = {
+    yaw: medianFeature("yaw"),
+    pitch: medianFeature("pitch"),
+    roll: medianFeature("roll"),
+    cx: medianFeature("cx"),
+    cy: medianFeature("cy"),
+    scale: medianFeature("scale"),
+  };
+  if (spot === 0) {
+    cal.referenceHead = pose;
+    return { valid: true };
+  }
+  if (!cal.referenceHead)
+    return {
+      valid: false,
+      reason: "The center-dot head position was not captured. Please restart calibration.",
+    };
+
+  const drift = GazeCore.poseDrift(pose, cal.referenceHead);
+  const issues = [];
+  if (drift.angle > MAX_CALIBRATION_POSE_DRIFT)
+    issues.push(`head tilt/turn ${(drift.angle * 180 / Math.PI).toFixed(0)}°`);
+  if (drift.center > MAX_CALIBRATION_FACE_CENTER_DRIFT)
+    issues.push(`face position ${(drift.center * 100).toFixed(0)}% of the camera frame`);
+  if (drift.scale > MAX_CALIBRATION_FACE_SCALE_DRIFT)
+    issues.push(`face size ${(drift.scale * 100).toFixed(0)}%`);
+  return issues.length
+    ? {
+        valid: false,
+        reason:
+          `Your ${issues.join(" and ")} changed since the center dot. Keep your head level and still, sit at a steady distance, and keep the camera fixed. Calibration will restart from the center.`,
+      }
+    : { valid: true };
 }
 
 // drop noisy frames of ONE dot (outside ~6 MAD of that dot's median) — more aggressive outlier rejection
@@ -380,7 +431,8 @@ function showCalibrationError(message) {
             Please ensure:<br>
             • Your face is clearly visible<br>
             • You look directly at each dot<br>
-            • Keep your face visible while looking at each dot
+            • Keep your head level and in the same position for all dots<br>
+            • Keep the camera steady at eye level
           </div>
         </div>`;
       window.sendToHost({ action: "calibrationFailed" });
@@ -400,6 +452,7 @@ function failAttempt(reason, restartAll = false) {
   cal.active = false;
   cal.phase = "";
   cal.restartAll = restartAll;
+  if (restartAll) cal.referenceHead = null;
   dot.classList.remove("collecting");
   dot.style.display = "none";
   clearFeedback();
@@ -502,8 +555,8 @@ function beginDot() {
   cal.baselineHead = null;
   clearFeedback();
   calMessage.textContent = savedFaceGuide
-    ? `Keep your full face inside the red circle. Look at the dot and keep your head still (${cal.i + 1}/${PLAN.length})`
-    : `Keep your face in the white oval and both eyes visible. Look at the dot and keep your head still (${cal.i + 1}/${PLAN.length})`;
+    ? `Keep your full face inside the red circle and hold the same position throughout calibration. Look at the dot; keep your head level and still (${cal.i + 1}/${PLAN.length})`
+    : `Keep your face in the white oval and both eyes visible. Hold the same position, look at the dot, and keep your head level and still (${cal.i + 1}/${PLAN.length})`;
 }
 
 function startCalibration() {
@@ -531,6 +584,7 @@ function startCalibration() {
     invalidAttempts: 0,
     softRetries: 0,
     softBest: null,
+    referenceHead: null,
   });
   faceGuideSamples = [];
   lastFaceGuideSampleAt = 0;
@@ -991,7 +1045,7 @@ function finishCalibration() {
 
   let currentCandidate = evaluateCandidate("current", currentSessionRows);
   if (!currentCandidate.check.valid) {
-    if (IS_MOBILE && cal.softBest) {
+    if (cal.softBest) {
       console.warn(
         "Retry calibration failed validation; using the previous valid attempt.",
       );
@@ -1005,28 +1059,26 @@ function finishCalibration() {
     }
   }
 
-  if (IS_MOBILE) {
-    const looPx = currentCandidate.errs[currentCandidate.best].loo;
-    if (looPx > softLooPx() && cal.softRetries < 1) {
-      cal.softRetries++;
-      cal.softBest = {
-        candidate: currentCandidate,
-        rows: currentSessionRows,
-        loo: looPx,
-      };
-      failAttempt(
-        `Accuracy was ${looPx.toFixed(0)}px, lower than ideal.\nProp the phone steady at eye level and look right at each dot. Starting over once.`,
-        true,
-      );
-      return;
+  const looPx = currentCandidate.errs[currentCandidate.best].loo;
+  if (looPx > softLooPx() && cal.softRetries < 1) {
+    cal.softRetries++;
+    cal.softBest = {
+      candidate: currentCandidate,
+      rows: currentSessionRows,
+      loo: looPx,
+    };
+    failAttempt(
+      `Accuracy was ${looPx.toFixed(0)}px, lower than ideal.\nKeep the camera steady at eye level, hold your head level and still, and look directly at each dot. Starting over once.`,
+      true,
+    );
+    return;
+  }
+  if (cal.softBest) {
+    if (cal.softBest.loo < looPx) {
+      currentCandidate = cal.softBest.candidate;
+      currentSessionRows = cal.softBest.rows;
     }
-    if (cal.softBest) {
-      if (cal.softBest.loo < looPx) {
-        currentCandidate = cal.softBest.candidate;
-        currentSessionRows = cal.softBest.rows;
-      }
-      cal.softBest = null;
-    }
+    cal.softBest = null;
   }
 
   let selected = currentCandidate;
@@ -1165,7 +1217,7 @@ function finishCalibration() {
   header.append(icon, heading);
   const accuracy = document.createElement("div");
   accuracy.className = "cal-complete-accuracy";
-  accuracy.textContent = `Accuracy · ${errs[best].loo.toFixed(0)} px`;
+  accuracy.textContent = `Accuracy · ${errs[best].loo.toFixed(0)} px (held-out dots)`;
   calMessage.replaceChildren(header, accuracy);
 
   if (!profileSetupMode && sessionReport.sessions.length > 1) {
@@ -1260,6 +1312,12 @@ const calibrationTimer = setInterval(() => {
         failAttempt(v.reason);
         return;
       }
+      const pose = validateCalibrationPose(cal.samples, st.spot);
+      if (!pose.valid) {
+        console.warn("Calibration head position rejected:", pose.reason);
+        failAttempt(pose.reason, true);
+        return;
+      }
 
       // Keep each cleaned three-frame average as a separate training row.
       const cleaned = cleanSamples(cal.samples);
@@ -1296,6 +1354,8 @@ let faceRecognitionReady = false;
 let faceRecognitionLoadPromise = null;
 let faceRecognitionLoadError = null;
 let quickVerifyActive = false;
+let quickVerifyPending = false;
+let quickVerifyComplete = false;
 let quickVerifyStep = "idle";
 let quickVerifySince = 0;
 let quickVerifyBaselineYaw = 0;
@@ -1781,6 +1841,8 @@ async function confirmFaceStillMatchesReference() {
 
 function retryFaceVerification(message) {
   quickVerifyActive = false;
+  quickVerifyPending = false;
+  quickVerifyComplete = false;
   quickVerifyStep = "center";
   quickVerifySince = 0;
   quickVerifyYawSamples = [];
@@ -1848,8 +1910,12 @@ function finishFaceIdentityCheck(referenceResult) {
 }
 
 async function completeQuickVerification() {
+  if (quickVerifyPending || quickVerifyComplete) return;
+  quickVerifyPending = true;
   quickVerifyBegin.disabled = true;
-  quickVerifyStatus.textContent = "Checking your saved face reference…";
+  quickVerifyBeginLabel.textContent = "Verifying face — please wait…";
+  quickVerifyStatus.textContent =
+    "Face check passed. Comparing with your saved reference and preparing your setup…";
   try {
     const result = await verifyFaceIdentity();
     if (!result.matched) {
@@ -1858,8 +1924,11 @@ async function completeQuickVerification() {
       );
       return;
     }
+    quickVerifyPending = false;
+    quickVerifyComplete = true;
     quickVerifyStep = "done";
-    quickVerifyStatus.textContent = "Face identity verified.";
+    quickVerifyStatus.textContent =
+      "Face identity verified. Preparing your setup…";
     finishFaceIdentityCheck(result);
   } catch (error) {
     console.error("Face identity verification failed:", error);
@@ -2091,7 +2160,17 @@ function updateCalibrationStartButton() {
     }
   }
   if (examSetupState === "verify" && !quickVerifyActive) {
-    if (examSetupMode && examCalibrationCheckError) {
+    if (quickVerifyPending) {
+      quickVerifyStatus.textContent =
+        "Face check passed. Comparing with your saved reference and preparing your setup…";
+      quickVerifyBegin.disabled = true;
+      quickVerifyBeginLabel.textContent = "Verifying face — please wait…";
+    } else if (quickVerifyComplete) {
+      quickVerifyStatus.textContent =
+        "Face identity verified. Preparing your setup…";
+      quickVerifyBegin.disabled = true;
+      quickVerifyBeginLabel.textContent = "Face verification passed";
+    } else if (examSetupMode && examCalibrationCheckError) {
       quickVerifyStatus.textContent =
         `${examCalibrationCheckError} Select retry to check again.`;
       quickVerifyBegin.disabled = false;
@@ -2159,6 +2238,8 @@ function startQuickVerification() {
   ) {
     return;
   }
+  quickVerifyPending = false;
+  quickVerifyComplete = false;
   quickVerifyActive = true;
   quickVerifyStep = "center";
   quickVerifySince = 0;
@@ -2441,15 +2522,15 @@ function faceFitsGuide(faceBounds) {
 function faceGuidePrompt(faceBounds) {
   if (!savedFaceGuide) {
     return faceBounds
-      ? "Keep your face in the white oval and both eyes visible."
-      : "Place your face in the white oval and keep both eyes visible.";
+      ? "Keep your face in the white oval and both eyes visible; sit upright and keep the camera level at eye height."
+      : "Place your face in the white oval, keep both eyes visible, and keep the camera level at eye height.";
   }
   const minimumRadius =
     savedFaceGuide.r * MIN_FACE_GUIDE_SIZE_RATIO;
   if (faceBounds && faceBounds.r < minimumRadius) {
-    return "Move closer until your face nearly fills the red circle.";
+    return "Move closer until your face nearly fills the red circle; sit upright and keep the camera level.";
   }
-  return "Move your full face inside the red circle.";
+  return "Move your full face inside the red circle; sit upright and keep the camera level at eye height.";
 }
 
 function updateFaceGuideAlignment(faceBounds) {

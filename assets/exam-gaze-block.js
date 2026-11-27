@@ -8,138 +8,20 @@
 //   4. More than one face in frame            - strike
 
 // FaceMesh drawing utilities
-const FACEMESH_TESSELATION = [
-  [127,34],[34,139],[139,127],[11,0],[0,37],[37,11],[232,231],[231,120],[120,232],
-  [72,37],[37,39],[39,72],[128,121],[121,47],[47,128],[232,121],[121,128],[128,232],
-  [104,69],[69,67],[67,104],[175,171],[171,148],[148,175],[118,50],[50,101],[101,118],
-  [73,39],[39,40],[40,73],[9,151],[151,108],[108,9],[48,115],[115,131],[131,48],
-  [194,204],[204,211],[211,194],[74,40],[40,185],[185,74],[80,42],[42,183],[183,80],
-  [40,92],[92,186],[186,40],[230,229],[229,118],[118,230],[202,212],[212,214],[214,202],
-  [83,18],[18,17],[17,83],[76,61],[61,146],[146,76],[160,29],[29,30],[30,160],
-  [56,157],[157,173],[173,56],[106,204],[204,194],[194,106],[135,214],[214,192],[192,135],
-  [203,165],[165,98],[98,203],[21,71],[71,68],[68,21],[51,45],[45,4],[4,51],
-  [144,24],[24,23],[23,144],[77,146],[146,91],[91,77],[205,50],[50,187],[187,205],
-  [201,200],[200,18],[18,201],[91,106],[106,182],[182,91],[90,91],[91,181],[181,90],
-  [85,84],[84,17],[17,85],[206,203],[203,36],[36,206],[148,171],[171,140],[140,148],
-  [92,40],[40,39],[39,92],[193,189],[189,244],[244,193],[159,158],[158,28],[28,159],
-  [247,246],[246,161],[161,247],[236,3],[3,196],[196,236],[54,68],[68,104],[104,54],
-  [193,168],[168,8],[8,193],[117,228],[228,31],[31,117],[189,193],[193,55],[55,189],
-  [98,97],[97,99],[99,98],[126,47],[47,100],[100,126],[166,79],[79,218],[218,166],
-  [155,154],[154,26],[26,155],[209,49],[49,131],[131,209],[135,136],[136,150],[150,135],
-  [47,126],[126,217],[217,47],[223,52],[52,53],[53,223],[45,51],[51,134],[134,45],
-  [211,170],[170,140],[140,211],[67,69],[69,108],[108,67],[43,106],[106,91],[91,43],
-  [230,119],[119,120],[120,230],[226,130],[130,247],[247,226],[63,53],[53,52],[52,63],
-  [238,20],[20,242],[242,238],[46,70],[70,156],[156,46],[78,62],[62,96],[96,78],
-  [46,53],[53,63],[63,46],[143,34],[34,227],[227,143],[123,117],[117,111],[111,123],
-  [44,125],[125,19],[19,44],[236,134],[134,51],[51,236],[216,206],[206,205],[205,216],
-  [154,153],[153,22],[22,154],[39,37],[37,167],[167,39],[200,201],[201,208],[208,200],
-  [36,142],[142,100],[100,36],[57,212],[212,202],[202,57],[20,60],[60,99],[99,20],
-  [28,158],[158,157],[157,28],[35,226],[226,113],[113,35],[160,159],[159,27],[27,160],
-  [204,202],[202,210],[210,204],[113,225],[225,46],[46,113],[43,202],[202,204],[204,43],
-  [62,76],[76,77],[77,62],[137,123],[123,116],[116,137],[41,38],[38,72],[72,41],
-  [203,129],[129,142],[142,203],[64,98],[98,240],[240,64],[49,102],[102,64],[64,49],
-  [41,73],[73,74],[74,41],[212,216],[216,207],[207,212],[42,74],[74,184],[184,42],
-  [169,170],[170,211],[211,169],[170,149],[149,176],[176,170],[105,66],[66,69],[69,105],
-  [122,6],[6,168],[168,122],[123,147],[147,187],[187,123],[96,77],[77,90],[90,96],
-  [65,55],[55,107],[107,65],[89,90],[90,180],[180,89],[101,100],[100,120],[120,101],
-  [63,105],[105,104],[104,63],[93,137],[137,227],[227,93],[15,86],[86,85],[85,15],
-  [129,102],[102,49],[49,129],[14,87],[87,86],[86,14],[55,8],[8,9],[9,55],
-  [100,47],[47,121],[121,100],[145,23],[23,22],[22,145],[88,89],[89,179],[179,88],
-  [6,122],[122,196],[196,6],[88,95],[95,96],[96,88],[138,172],[172,136],[136,138],
-  [215,58],[58,172],[172,215],[115,48],[48,219],[219,115],[42,80],[80,81],[81,42],
-  [195,3],[3,51],[51,195],[43,146],[146,61],[61,43],[171,175],[175,199],[199,171],
-  [81,82],[82,38],[38,81],[53,46],[46,225],[225,53],[144,163],[163,110],[110,144],
-  [52,65],[65,66],[66,52],[229,228],[228,117],[117,229],[34,127],[127,234],[234,34],
-  [107,108],[108,69],[69,107],[109,108],[108,151],[151,109],[48,64],[64,235],[235,48],
-  [62,78],[78,191],[191,62],[129,209],[209,126],[126,129],[111,35],[35,143],[143,111],
-  [117,123],[123,50],[50,117],[222,65],[65,52],[52,222],[19,125],[125,141],[141,19],
-  [221,55],[55,65],[65,221],[3,195],[195,197],[197,3],[25,7],[7,33],[33,25],
-  [220,237],[237,44],[44,220],[70,71],[71,139],[139,70],[122,193],[193,245],[245,122],
-  [247,130],[130,33],[33,247],[71,21],[21,162],[162,71],[170,169],[169,150],[150,170],
-  [188,174],[174,196],[196,188],[216,186],[186,92],[92,216],[2,97],[97,167],[167,2],
-  [141,125],[125,241],[241,141],[164,167],[167,37],[37,164],[72,38],[38,12],[12,72],
-  [38,82],[82,13],[13,38],[63,68],[68,71],[71,63],[226,35],[35,111],[111,226],
-  [101,50],[50,205],[205,101],[206,92],[92,165],[165,206],[209,198],[198,217],[217,209],
-  [165,167],[167,97],[97,165],[220,115],[115,218],[218,220],[133,112],[112,243],[243,133],
-  [239,238],[238,241],[241,239],[214,135],[135,169],[169,214],[190,173],[173,133],[133,190],
-  [171,208],[208,32],[32,171],[125,44],[44,237],[237,125],[86,87],[87,178],[178,86],
-  [85,86],[86,179],[179,85],[84,85],[85,180],[180,84],[83,84],[84,181],[181,83],
-  [201,83],[83,182],[182,201],[137,93],[93,132],[132,137],[76,62],[62,183],[183,76],
-  [61,76],[76,184],[184,61],[57,61],[61,185],[185,57],[212,57],[57,186],[186,212],
-  [214,207],[207,187],[187,214],[34,143],[143,156],[156,34],[79,239],[239,237],[237,79],
-  [123,137],[137,177],[177,123],[44,1],[1,4],[4,44],[201,194],[194,32],[32,201],
-  [64,102],[102,129],[129,64],[213,215],[215,138],[138,213],[59,166],[166,219],[219,59],
-  [242,99],[99,97],[97,242],[2,94],[94,141],[141,2],[75,59],[59,235],[235,75],
-  [24,110],[110,228],[228,24],[25,130],[130,226],[226,25],[23,24],[24,229],[229,23],
-  [22,23],[23,230],[230,22],[26,22],[22,231],[231,26],[112,26],[26,232],[232,112],
-  [189,190],[190,243],[243,189],[221,56],[56,190],[190,221],[28,56],[56,221],[221,28],
-  [27,28],[28,222],[222,27],[29,27],[27,223],[223,29],[30,29],[29,224],[224,30],
-  [247,30],[30,225],[225,247],[238,79],[79,20],[20,238],[166,59],[59,75],[75,166],
-  [60,75],[75,240],[240,60],[147,177],[177,215],[215,147],[20,79],[79,166],[166,20],
-  [187,147],[147,213],[213,187],[112,233],[233,244],[244,112],[233,128],[128,245],[245,233],
-  [128,114],[114,188],[188,128],[114,217],[217,174],[174,114],[131,115],[115,220],[220,131],
-  [217,198],[198,236],[236,217],[198,131],[131,134],[134,198],[177,132],[132,58],[58,177],
-  [143,35],[35,124],[124,143],[110,163],[163,7],[7,110],[228,110],[110,25],[25,228],
-  [356,389],[389,368],[368,356],[11,302],[302,267],[267,11],[452,350],[350,349],[349,452],
-  [302,303],[303,269],[269,302],[357,343],[343,277],[277,357],[452,343],[343,357],[357,452],
-  [333,298],[298,296],[296,333],[389,400],[400,377],[377,389],[278,279],[279,277],[277,278],
-  [395,344],[344,440],[440,395],[344,330],[330,269],[269,344],[303,302],[302,408],[408,303],
-  [269,303],[303,410],[410,269],[338,337],[337,336],[336,338],[337,299],[299,338],[338,337],
-  [279,420],[420,360],[360,279],[279,394],[394,379],[379,279],[378,379],[379,394],[394,378],
-  [395,379],[379,378],[378,395],[400,377],[377,152],[152,400],[379,395],[395,431],[431,379],
-  [394,422],[422,430],[430,394],[395,318],[318,279],[279,395],[359,279],[279,277],[277,359],
-  [350,452],[452,381],[381,350],[295,331],[331,278],[278,295],[305,292],[292,308],[308,305],
-  [291,292],[292,285],[285,291],[328,324],[324,307],[307,328],[449,350],[350,381],[381,449],
-  [346,340],[340,385],[385,346],[372,345],[345,352],[352,372],[376,433],[433,416],[416,376],
-  [291,285],[285,295],[295,291],[311,313],[313,319],[319,311],[374,361],[361,405],[405,374],
-  [321,294],[294,358],[358,321],[277,343],[343,452],[452,277],[440,344],[344,386],[386,440],
-  [389,390],[390,279],[279,389],[356,316],[316,403],[403,356],[319,325],[325,304],[304,319],
-  [299,333],[333,297],[297,299],[389,356],[356,383],[383,389],[356,403],[403,382],[382,356],
-  [352,345],[345,361],[361,352],[345,465],[465,344],[344,345],[372,368],[368,401],[401,372],
-  [376,307],[307,405],[405,376],[405,321],[321,375],[375,405],[291,410],[410,292],[292,291],
-  [328,409],[409,410],[410,328],[319,304],[304,320],[320,319],[297,331],[331,294],[294,297],
-  [331,384],[384,298],[298,331],[324,323],[323,308],[308,324],[324,308],[308,307],[307,324],
-  [390,373],[373,387],[387,390],[387,373],[373,386],[386,387],[387,386],[386,337],[337,387],
-  [336,296],[296,336],[336,296],[296,285],[285,336],[321,375],[375,427],[427,321],
-  [421,322],[322,294],[294,421],[428,355],[355,416],[416,428],[429,355],[355,437],[437,429],
-  [391,327],[327,326],[326,391],[326,2],[2,97],[97,326],[2,326],[326,327],[327,2],
-  [360,420],[420,437],[437,360],[299,333],[333,332],[332,299],[332,333],[333,331],[331,332]
-];
-
-const FACEMESH_TESSELATION_LITE = [];
-for (let i = 0, triangle = 0; i + 2 < FACEMESH_TESSELATION.length; i += 3) {
-  const first = FACEMESH_TESSELATION[i];
-  const second = FACEMESH_TESSELATION[i + 1];
-  const third = FACEMESH_TESSELATION[i + 2];
-  if (first[1] !== second[0] || second[1] !== third[0] || third[1] !== first[0]) continue;
-  if (triangle++ % 2 === 0) FACEMESH_TESSELATION_LITE.push(first, second, third);
-}
-
 function drawFaceMesh(ctx, landmarks, width, height) {
-  ctx.strokeStyle = 'rgba(8, 123, 79, 0.25)';
-  ctx.lineWidth = 1;
-  
-  // Draw tesselation connections
+  ctx.strokeStyle = "#72e0a7";
+  ctx.lineWidth = Math.max(0.5, width / 3200);
   ctx.beginPath();
-  for (const [start, end] of FACEMESH_TESSELATION_LITE) {
+  for (const [start, end] of FACEMESH_TESSELATION) {
     const startPoint = landmarks[start];
     const endPoint = landmarks[end];
-    
+
     if (startPoint && endPoint) {
       ctx.moveTo(startPoint.x * width, startPoint.y * height);
       ctx.lineTo(endPoint.x * width, endPoint.y * height);
     }
   }
   ctx.stroke();
-  
-  // Draw landmark points
-  ctx.fillStyle = 'rgba(8, 123, 79, 0.5)';
-  for (let i = 0; i < landmarks.length; i += 4) {
-    const landmark = landmarks[i];
-    ctx.beginPath();
-    ctx.arc(landmark.x * width, landmark.y * height, 1, 0, 2 * Math.PI);
-    ctx.fill();
-  }
 }
 
 const BLINK_EAR = 0.11; // Match YoloEye.cfg.blinkEar to prevent freeze-then-jump
@@ -208,7 +90,18 @@ if (calData) {
 }
 let model = calData ? (calData.best === "lin" ? calData.modelLin : calData.modelQuad) : null;
 const baseModel = model;
-const headBase = calData?.headBase || { yaw: 0, pitch: 0, roll: 0 };
+let headBase = calData?.headBase || { yaw: 0, pitch: 0, roll: 0 };
+try {
+  const savedHeadBase = JSON.parse(sessionStorage.getItem("gazeGateHeadBase") || "null");
+  if (
+    savedHeadBase &&
+    ["yaw", "pitch", "roll"].every((key) => Number.isFinite(savedHeadBase[key]))
+  ) {
+    headBase = savedHeadBase;
+  }
+} catch (error) {
+  console.warn("Could not restore the exam's live head-pose baseline:", error);
+}
 
 
 YoloEye.applyCfg(calData?.yoloCfg);
@@ -390,10 +283,43 @@ function stabilizeY(now, y, rect) {
 const biasX = GAZE_BIAS_X * window.innerWidth;
 const biasY = 0;
 
-const GATE_SKIP_MS = 1200;
+const GATE_SKIP_MS = 700;
 const GATE_MIN_FRAMES = 8;
 const GATE_MAX_SPREAD = 120;
 const GATE_MAX_FRAME_GAP_MS = 750;
+const GATE_STAGE_MS = 3000;
+const GATE_STAGES = [
+  {
+    name: "center",
+    instruction: "Keep your face centered and facing forward; look at the recording icon.",
+  },
+  {
+    name: "left",
+    instruction: "Shift your face slightly left in the camera view without turning; keep looking at the icon.",
+    axis: "cx",
+  },
+  {
+    name: "right",
+    instruction: "Shift your face slightly right in the camera view without turning; keep looking at the icon.",
+    axis: "cx",
+  },
+  {
+    name: "up",
+    instruction: "Shift your face slightly up in the camera view without tilting; keep looking at the icon.",
+    axis: "cy",
+  },
+  {
+    name: "down",
+    instruction: "Shift your face slightly down in the camera view without tilting; keep looking at the icon.",
+    axis: "cy",
+  },
+];
+const GATE_CAPTURE_MS = GATE_STAGE_MS * GATE_STAGES.length;
+window.examGazeGateConfig = {
+  durationMs: GATE_CAPTURE_MS,
+  stageMs: GATE_STAGE_MS,
+  instructions: GATE_STAGES.map((stage) => stage.instruction),
+};
 const gateFrames = [];
 let gateLearned = !!window.examStarted;
 let gateCaptureStartedAt = null;
@@ -455,69 +381,48 @@ function gateRecord(now, x, y, target, features) {
       scale: features.scale,
     },
   });
-  while (gateFrames.length && now - gateFrames[0].t > 6000)
+  while (gateFrames.length && now - gateFrames[0].t > GATE_CAPTURE_MS + 1000)
     gateFrames.shift();
 }
 
-async function learnFromGate(now) {
-  const captureStartedAt = gateCaptureStartedAt;
-  if (
-    captureStartedAt === null ||
-    now - captureStartedAt < 5000
-  ) {
-    gateFrames.length = 0;
-    gateCaptureStartedAt = null;
-    gateLearned = true;
-    console.warn("Recording-icon gaze sample skipped: the full 5-second gate did not finish.");
-    return "gate-not-completed";
-  }
-  gateCaptureStartedAt = null;
-  gateLearned = true;
-  if (!gateFrames.length) {
-    console.warn("Recording-icon gaze sample skipped: no gate frames were recorded.");
-    return "no-gate-frames";
-  }
-
-  const firstFrameAt = gateFrames[0].t;
-  const lastFrameAt = gateFrames[gateFrames.length - 1].t;
-  const hasContinuousCoverage =
-    firstFrameAt - captureStartedAt <= 1000 &&
-    now - lastFrameAt <= 500 &&
-    gateFrames.every(
-      (frame, index) =>
-        index === 0 || frame.t - gateFrames[index - 1].t <= GATE_MAX_FRAME_GAP_MS,
-    );
-  if (!hasContinuousCoverage) {
-    gateFrames.length = 0;
-    console.warn("Recording-icon gaze sample skipped: gaze tracking did not cover the full 5-second gate.");
-    return "incomplete-gate-coverage";
-  }
-
-  const stableFrames = gateFrames.filter(
-    (frame) => frame.t - firstFrameAt >= GATE_SKIP_MS,
+function summarizeGateStage(stage, stageIndex, captureStartedAt) {
+  const stageStart = captureStartedAt + stageIndex * GATE_STAGE_MS;
+  const frames = gateFrames.filter(
+    (frame) =>
+      frame.t >= stageStart + GATE_SKIP_MS &&
+      frame.t < stageStart + GATE_STAGE_MS,
   );
-  if (stableFrames.length < GATE_MIN_FRAMES) {
-    console.warn("Recording-icon gaze sample skipped: too few stable frames.");
-    return "too-few-frames";
+  if (frames.length < GATE_MIN_FRAMES) {
+    return { reason: `${stage.name}: too few frames`, sample: null };
   }
 
   const median = GazeCore.med;
-  const mx = median(stableFrames.map((frame) => frame.x));
-  const my = median(stableFrames.map((frame) => frame.y));
-  const stableInliers = stableFrames.filter(
+  const featureKeys = ["ox", "oy", "yaw", "pitch", "roll", "cx", "cy", "scale"];
+  const pose = Object.fromEntries(
+    featureKeys.map((key) => [
+      key,
+      median(frames.map((frame) => frame.features[key])),
+    ]),
+  );
+  const stablePoseFrames = frames.filter((frame) => {
+    const drift = GazeCore.poseDrift(frame.features, pose);
+    return drift.angle <= 0.14 && drift.center <= 0.035 && drift.scale <= 0.12;
+  });
+  if (stablePoseFrames.length < GATE_MIN_FRAMES) {
+    return { reason: `${stage.name}: face position or pose was not steady`, sample: null };
+  }
+
+  const mx = median(stablePoseFrames.map((frame) => frame.x));
+  const my = median(stablePoseFrames.map((frame) => frame.y));
+  const stableInliers = stablePoseFrames.filter(
     (frame) => Math.hypot(frame.x - mx, frame.y - my) <= GATE_MAX_SPREAD,
   );
   if (stableInliers.length < GATE_MIN_FRAMES) {
-    console.warn("Recording-icon gaze sample skipped: gaze was not stable.", {
-      stableFrames: stableFrames.length,
-      stableInliers: stableInliers.length,
-    });
-    return "unstable";
+    return { reason: `${stage.name}: gaze was not steady`, sample: null };
   }
 
   const tx = median(stableInliers.map((frame) => frame.tx));
   const ty = median(stableInliers.map((frame) => frame.ty));
-  const featureKeys = ["ox", "oy", "yaw", "pitch", "roll", "cx", "cy", "scale"];
   const sample = Object.fromEntries(
     featureKeys.map((key) => [
       key,
@@ -540,13 +445,142 @@ async function learnFromGate(now) {
     sample.sy < 0 ||
     sample.sy > 1
   ) {
-    gateFrames.length = 0;
-    console.warn("Recording-icon gaze sample skipped: invalid features or target.");
-    return "invalid-sample";
+    return { reason: `${stage.name}: invalid features or target`, sample: null };
   }
+  return { reason: null, sample };
+}
+
+async function learnFromGate(now) {
+  const captureStartedAt = gateCaptureStartedAt;
+  if (captureStartedAt === null || now - captureStartedAt < GATE_CAPTURE_MS) {
+    gateFrames.length = 0;
+    gateCaptureStartedAt = null;
+    gateLearned = true;
+    console.warn("Position calibration skipped: the complete camera-position sweep did not finish.");
+    return "gate-not-completed";
+  }
+  gateCaptureStartedAt = null;
+  gateLearned = true;
+  if (!gateFrames.length) {
+    console.warn("Position calibration skipped: no gate frames were recorded.");
+    return "no-gate-frames";
+  }
+
+  const firstFrameAt = gateFrames[0].t;
+  const lastFrameAt = gateFrames[gateFrames.length - 1].t;
+  const hasContinuousCoverage =
+    firstFrameAt - captureStartedAt <= 1000 &&
+    now - lastFrameAt <= 700 &&
+    gateFrames.every(
+      (frame, index) =>
+        index === 0 || frame.t - gateFrames[index - 1].t <= GATE_MAX_FRAME_GAP_MS,
+    );
+  if (!hasContinuousCoverage) {
+    gateFrames.length = 0;
+    console.warn("Position calibration skipped: gaze tracking did not cover the complete sweep.");
+    return "incomplete-gate-coverage";
+  }
+
+  const stageResults = GATE_STAGES.map((stage, index) =>
+    summarizeGateStage(stage, index, captureStartedAt),
+  );
+  const centerSample = stageResults[0].sample;
+  if (!centerSample) {
+    gateFrames.length = 0;
+    console.warn("Position calibration skipped: no stable centered-face sample.", {
+      reason: stageResults[0].reason,
+    });
+    return "no-center-sample";
+  }
+
+  const positionSamples = [centerSample];
+  for (let index = 1; index < stageResults.length; index++) {
+    const { sample, reason } = stageResults[index];
+    const stage = GATE_STAGES[index];
+    if (!sample) {
+      console.warn("Position calibration stage skipped:", reason);
+      continue;
+    }
+
+    const positionDelta = Math.abs(sample[stage.axis] - centerSample[stage.axis]);
+    const poseDrift = GazeCore.poseDrift(sample, centerSample);
+    if (
+      positionDelta < 0.025 ||
+      positionDelta > 0.25 ||
+      poseDrift.angle > 0.25 ||
+      poseDrift.scale > 0.2
+    ) {
+      console.warn(`Position calibration stage skipped: ${stage.name} movement was not a steady face translation.`, {
+        positionDelta,
+        angle: poseDrift.angle,
+        scale: poseDrift.scale,
+      });
+      continue;
+    }
+    positionSamples.push(sample);
+  }
+
+  headBase = {
+    yaw: centerSample.yaw,
+    pitch: centerSample.pitch,
+    roll: centerSample.roll,
+  };
+  try {
+    sessionStorage.setItem(
+      "gazeGateHeadBase",
+      JSON.stringify(headBase),
+    );
+  } catch (error) {
+    console.warn("Could not save the exam's live head-pose baseline:", error);
+  }
+
+  if (online) {
+    const previousClicks = online.exportClicks();
+    const imported = online.importClicks(
+      [...previousClicks, ...positionSamples],
+      true,
+    );
+    if (imported > 0) {
+      applyHeadPositionCalibration(online.exportClicks());
+      model = online.getModel();
+      try {
+        sessionStorage.setItem(
+          "gazeOnlineClicks",
+          JSON.stringify(online.exportClicks()),
+        );
+      } catch (error) {
+        console.warn("Could not save this exam's live gaze calibration:", error);
+      }
+      console.log("Applied recording-icon face-position samples to the current exam model.", {
+        samples: positionSamples.length,
+      });
+    } else {
+      console.warn(
+        "Current-exam gaze refit rejected the face-position samples; retaining the saved model.",
+      );
+      if (previousClicks.length) {
+        const restored = online.importClicks(previousClicks, true);
+        if (!restored) {
+          console.error(
+            "Could not restore the previous online gaze samples after a rejected gate refit.",
+          );
+        }
+      }
+    }
+  }
+
   gateFrames.length = 0;
-  const saved = await saveGazeLearningSample(sample, "recording-icon-gate");
-  return saved ? "cloud-saved; available next exam" : "cloud-save-failed";
+  const saved = await saveGazeLearningSample(
+    positionSamples,
+    "recording-icon-position-sweep",
+  );
+  return saved
+    ? online
+      ? `${positionSamples.length} position samples applied to this exam and saved for the next exam`
+      : `${positionSamples.length} position samples saved for the next exam`
+    : online
+      ? "position samples applied to this exam; cloud save failed"
+      : "cloud-save-failed";
 }
 
 window.learnFromRecordingIconGate = () => learnFromGate(performance.now());
@@ -870,7 +904,44 @@ const online = GazeCore.createOnline(calData, {
   xOnly: MOBILE_GAZE_PLATFORM,
 });
 const isRecordingIconLearningSample = (sample) =>
-  sample?.gate === true || sample?.source === "recording-icon-gate";
+  sample?.gate === true ||
+  sample?.source === "recording-icon-gate" ||
+  sample?.source === "recording-icon-position-sweep";
+const POSITION_HEAD_GAIN = {
+  yaw: HEAD_GAIN,
+  pitch: HEAD_GAIN,
+  roll: HEAD_GAIN,
+  cx: 1,
+  cy: 1,
+  scale: HEAD_GAIN,
+};
+let calibratedHeadGain = HEAD_GAIN;
+function hasFacePositionSweep(samples) {
+  const gates = samples.filter(isRecordingIconLearningSample);
+  if (gates.length < 5) return false;
+  const range = (key) => {
+    const values = gates.map((sample) => sample[key]).filter(Number.isFinite);
+    return values.length ? Math.max(...values) - Math.min(...values) : 0;
+  };
+  return range("cx") >= 0.05 && range("cy") >= 0.05;
+}
+
+function applyHeadPositionCalibration(samples) {
+  if (!hasFacePositionSweep(samples)) {
+    calibratedHeadGain = HEAD_GAIN;
+    return false;
+  }
+  if (
+    MOBILE_GAZE_PLATFORM &&
+    !online.setXOnly(false)
+  ) {
+    calibratedHeadGain = HEAD_GAIN;
+    console.warn("Face-position samples could not safely enable vertical gaze refitting on this device.");
+    return false;
+  }
+  calibratedHeadGain = POSITION_HEAD_GAIN;
+  return true;
+}
 
 if (online) {
   try {
@@ -883,6 +954,7 @@ if (online) {
       const imported = online.importClicks(gateSamples);
       if (!imported && gateSamples.length)
         console.warn("Saved recording-icon gaze samples failed validation and were discarded.");
+      if (imported) applyHeadPositionCalibration(online.exportClicks());
     }
     model = online.getModel();
   } catch (err) {
@@ -890,17 +962,23 @@ if (online) {
   }
 }
 
-async function saveGazeLearningSample(sample, source) {
-  if (!sample || !window.httpsCallable || !window.functions) {
+async function saveGazeLearningSample(samples, source) {
+  const sampleList = Array.isArray(samples) ? samples : [samples];
+  if (
+    !sampleList.length ||
+    sampleList.some((sample) => !sample) ||
+    !window.httpsCallable ||
+    !window.functions
+  ) {
     console.warn(
-      `Could not save ${source} gaze sample: Firebase Functions is unavailable.`,
+      `Could not save ${source} gaze samples: Firebase Functions is unavailable or the sample list is empty.`,
     );
     return false;
   }
 
   const payload = {
     platform: window.examGazePlatform || calData.platform,
-    samples: [{ ...sample, source }],
+    samples: sampleList.map((sample) => ({ ...sample, source })),
     ...(typeof window.examData?.examId === "string"
       ? { examId: window.examData.examId }
       : {}),
@@ -920,9 +998,9 @@ async function saveGazeLearningSample(sample, source) {
       );
       const result = await addGazeLearning(payload);
       if (result.data?.success !== true) {
-        throw new Error("addGazeLearning did not confirm the sample was saved.");
+        throw new Error("addGazeLearning did not confirm the samples were saved.");
       }
-      console.log(`Saved ${source} gaze sample:`, result.data);
+      console.log(`Saved ${sampleList.length} ${source} gaze samples:`, result.data);
       return true;
     } catch (err) {
       lastError = err;
@@ -945,7 +1023,18 @@ window.gazeLearningReady = Promise.resolve(window.examGazeCalibrationReady)
 
     const currentClicks = online.exportClicks();
     const sampleKey = (sample) =>
-      `${sample.ox}|${sample.oy}|${sample.sx}|${sample.sy}`;
+      [
+        sample.ox,
+        sample.oy,
+        sample.yaw,
+        sample.pitch,
+        sample.roll,
+        sample.cx,
+        sample.cy,
+        sample.scale,
+        sample.sx,
+        sample.sy,
+      ].join("|");
     const currentKeys = new Set(currentClicks.map(sampleKey));
     const freshPersistedSamples = persistedSamples.filter(
       (click) => !currentKeys.has(sampleKey(click)),
@@ -959,6 +1048,7 @@ window.gazeLearningReady = Promise.resolve(window.examGazeCalibrationReady)
       return;
     }
 
+    applyHeadPositionCalibration(online.exportClicks());
     model = online.getModel();
     console.log("Restored saved gaze-learning samples:", imported);
   })
@@ -1545,16 +1635,20 @@ async function onResults(results) {
   }
   if (online) online.push(f, tNow); // feed the click-learning buffer
 
-  // Screen estimate. HEAD_GAIN < 1 keeps the head terms from dragging the dot around.
+  // Keep rotation terms conservative; full face-position gains are enabled only after a stable sweep.
   const features = {
     ...f,
     ox: limitToCalibratedRange(f.ox, eyeRange.ox),
     oy: limitToCalibratedRange(f.oy, eyeRange.oy),
   };
   const activeModel = window.GAZE_NO_LEARNING ? baseModel : model;
-  const headGain = window.GAZE_HEAD_GAIN ?? HEAD_GAIN;
+  const headGain = window.GAZE_HEAD_GAIN ?? calibratedHeadGain;
   const p = GazeCore.predict(activeModel, features, headGain);
-  const headDev = Math.max(Math.abs(f.yaw - headBase.yaw), Math.abs(f.pitch - headBase.pitch));
+  const headDev = Math.max(
+    Math.abs(f.yaw - headBase.yaw),
+    Math.abs(f.pitch - headBase.pitch),
+    Math.abs(f.roll - headBase.roll),
+  );
   const eyeOnly = GazeCore.predict(activeModel, features, 0);
   let estimateX = p.x * window.innerWidth + biasX;
   const fullEstimateY = p.y * window.innerHeight + biasY;
@@ -1577,7 +1671,7 @@ async function onResults(results) {
       );
     const centerRow = (calData?.rows || []).find((row) => row.spot === 0);
     console.log(
-      `y px | calib, full head ${predictYpx(baseModel, 1)} | calib, gain ${headGain} ${predictYpx(baseModel, headGain)} | with learning ${predictYpx(model, headGain)} | card center ${Math.round((rect.top + rect.bottom) / 2)}` +
+      `y px | calib, full head ${predictYpx(baseModel, 1)} | calib, gain ${JSON.stringify(headGain)} ${predictYpx(baseModel, headGain)} | with learning ${predictYpx(model, headGain)} | card center ${Math.round((rect.top + rect.bottom) / 2)}` +
         (centerRow
           ? ` || vs center dot: oy ${(f.oy - centerRow.oy).toFixed(3)} pitch ${(f.pitch - centerRow.pitch).toFixed(2)} cy ${(f.cy - centerRow.cy).toFixed(2)} scale ${(f.scale - centerRow.scale).toFixed(2)}`
           : "") +
@@ -1703,7 +1797,8 @@ async function onResults(results) {
   // extreme head turn/tilt: the iris landmarks are unreliable there, so judge by pose
   const headOk =
     Math.abs(f.yaw - headBase.yaw) < HEAD_LIMIT_RAD &&
-    Math.abs(f.pitch - headBase.pitch) < HEAD_LIMIT_RAD;
+    Math.abs(f.pitch - headBase.pitch) < HEAD_LIMIT_RAD &&
+    Math.abs(f.roll - headBase.roll) < HEAD_LIMIT_RAD;
   const gazeOk =
     bubbleCenterInside &&
     (headOk || usingEyeFirstFallback) &&
