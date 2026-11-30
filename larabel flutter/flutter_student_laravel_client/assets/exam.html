@@ -1,0 +1,5824 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>FOTS — Secure Examination</title>
+
+    <script>
+      window.examGazeCalibrationReady = new Promise((resolve) => {
+        window.resolveExamGazeCalibrationReady = resolve;
+      });
+    </script>
+
+    <script type="module">
+      window.isPageReload =
+        window.performance.navigation.type === 1 ||
+        performance.getEntriesByType("navigation")[0]?.type === "reload";
+      window.isReloadSession = false;
+      window.skipIncompleteOnNextUnload = false;
+      const functions = {};
+      window.functions = functions;
+      window.examToken = window.__laravelSession?.accessToken || null;
+      window.authUid = window.__laravelSession?.uid || null;
+      window.laravelApiBaseUrl =
+        window.__laravelSession?.apiBaseUrl || window.location.origin;
+
+      async function laravelRequest(path, { method = "GET", data, keepalive = false } = {}) {
+        const token = window.examToken;
+        if (!token) throw new Error("Your Laravel session is missing. Sign in again.");
+        const response = await fetch(
+          `${window.laravelApiBaseUrl.replace(/\/+$/, "")}${path}`,
+          {
+            method,
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${token}`,
+              ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+            },
+            ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+            keepalive,
+          },
+        );
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          const error = new Error(
+            payload?.error || payload?.message || `Laravel request failed (${response.status}).`,
+          );
+          error.code =
+            response.status >= 500
+              ? "functions/unavailable"
+              : response.status === 429
+                ? "functions/resource-exhausted"
+                : `functions/http-${response.status}`;
+          throw error;
+        }
+        return payload;
+      }
+
+      window.laravelRequest = laravelRequest;
+      async function uploadExamMedia(upload, blob) {
+        const token = window.examToken;
+        if (!token) throw new Error("Your Laravel session is missing. Sign in again.");
+        if (!upload?.uploadUrl) throw new Error("The server did not provide an upload URL.");
+
+        const apiUrl = new URL(window.laravelApiBaseUrl);
+        let uploadUrl = new URL(upload.uploadUrl, apiUrl);
+        const localHost = (hostname) =>
+          hostname === "localhost" || hostname === "127.0.0.1";
+        const localAlias =
+          localHost(apiUrl.hostname) &&
+          localHost(uploadUrl.hostname) &&
+          apiUrl.protocol === uploadUrl.protocol &&
+          apiUrl.port === uploadUrl.port;
+        if (uploadUrl.origin !== apiUrl.origin) {
+          if (!localAlias) {
+            throw new Error("The server returned an invalid media upload URL.");
+          }
+          uploadUrl = new URL(uploadUrl.pathname + uploadUrl.search, apiUrl);
+        }
+
+        const formData = new FormData();
+        formData.append("file", blob, upload.fileName || "exam-media");
+        const response = await fetch(uploadUrl.toString(), {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: formData,
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(
+            payload?.error || payload?.message || `Media upload failed (${response.status}).`,
+          );
+        }
+        return payload;
+      }
+      window.uploadExamMedia = uploadExamMedia;
+
+      window.httpsCallable = (_functions, name) => async (data = {}) => ({
+        data: await laravelRequest(
+          `/api/functions/${encodeURIComponent(name)}`,
+          { method: "POST", data: { data } },
+        ),
+      });
+      const httpsCallable = window.httpsCallable;
+
+      let authReady = false;
+      let gazeBootstrapStarted = false;
+      const gazeCalibrationVersion = 4;
+
+      function detectGazePlatform() {
+        const queryPlatform =
+          new URLSearchParams(location.search).get("platform") ||
+          window.__laravelSession?.platform;
+        if (queryPlatform === "mobile" || queryPlatform === "pc") return queryPlatform;
+        const ua = navigator.userAgent || "";
+        const platform = navigator.userAgentData?.platform || navigator.platform || "";
+        const mobileDevice =
+          navigator.userAgentData?.mobile === true ||
+          /Android|iPhone|iPad|iPod|IEMobile|Windows Phone/i.test(ua) ||
+          (/MacIntel/i.test(platform) && navigator.maxTouchPoints > 1);
+        if (mobileDevice) return "mobile";
+        const desktopDevice =
+          /Windows NT|Macintosh|X11|CrOS|Linux x86_64/i.test(ua) ||
+          /Win32|Win64|Windows|MacIntel|Linux x86_64/i.test(platform);
+        if (desktopDevice) return "pc";
+        return matchMedia("(pointer: coarse)").matches ? "mobile" : "pc";
+      }
+
+      window.examGazeHost = {
+        getCalibration: async (platform) => {
+          const result = await httpsCallable(functions, "getGazeCalibration")({ platform });
+          return result.data;
+        },
+      };
+
+      function isUsableGazeCalibration(data) {
+        const required = ["ox", "oy", "yaw", "pitch", "roll", "cx", "cy", "scale", "sx", "sy"];
+        return !!data &&
+          data.version === gazeCalibrationVersion &&
+          data.geometryOk === true &&
+          data.modelQuad && typeof data.modelQuad === "object" &&
+          data.modelLin && typeof data.modelLin === "object" &&
+          Array.isArray(data.rows) &&
+          data.rows.length >= 9 &&
+          data.rows.every((row) =>
+            row &&
+            required.every((key) => Number.isFinite(row[key])) &&
+            row.sx >= 0 && row.sx <= 1 &&
+            row.sy >= 0 && row.sy <= 1,
+          );
+      }
+
+      function normalizeCalibration(value) {
+        if (Array.isArray(value)) return value.map(normalizeCalibration);
+        if (!value || typeof value !== "object") return value;
+        return Object.keys(value).sort().reduce((normalized, key) => {
+          normalized[key] = normalizeCalibration(value[key]);
+          return normalized;
+        }, {});
+      }
+
+      function sameCalibration(first, second) {
+        return JSON.stringify(normalizeCalibration(first)) ===
+          JSON.stringify(normalizeCalibration(second));
+      }
+
+      function blockExamForCalibration(message) {
+        window.gazeCalibrationReadyForExam = false;
+        window.gazeCalibrationBlockReason = message;
+        const gateMessage = document.querySelector("#examContentGate p");
+        if (gateMessage) gateMessage.textContent = message;
+        window.resolveExamGazeCalibrationReady({ ready: false, reason: message });
+      }
+
+      async function prepareExamGazeCalibration(user) {
+        const platform = detectGazePlatform();
+        window.examGazePlatform = platform;
+        try {
+          const response = await window.examGazeHost.getCalibration(platform);
+          const record = response?.record || response;
+          const calibrationData =
+            response?.calibrationData ||
+            record?.calibrationData ||
+            response?.calibration ||
+            record?.calibration ||
+            (response?.version ? response : null);
+          const calibrationExists =
+            response?.exists === true ||
+            calibrationData != null;
+          const valid = calibrationExists && isUsableGazeCalibration(calibrationData);
+          let localCalibration = null;
+          try {
+            localCalibration = JSON.parse(localStorage.getItem("gazeCalibrationData") || "null");
+          } catch (error) {
+            console.warn("Ignoring malformed local gaze calibration:", error);
+          }
+
+          const matchesDatabase = valid &&
+            localStorage.getItem("gazeCalibrationPlatform") === platform &&
+            sameCalibration(localCalibration, calibrationData);
+
+          if (valid && !matchesDatabase) {
+            localStorage.setItem(`gazeCalibrationData:${platform}`, JSON.stringify(calibrationData));
+            localStorage.setItem("gazeCalibrationData", JSON.stringify(calibrationData));
+            localStorage.setItem("gazeCalibrationPlatform", platform);
+            localStorage.setItem(
+              "gazeCalibrationLoadedKey",
+              `${platform}:${calibrationData.timestamp || record.calibratedAt || "saved"}`,
+            );
+            sessionStorage.removeItem("gazeOnlineClicks");
+            sessionStorage.removeItem("gazeBias");
+            location.reload();
+            await new Promise(() => {});
+          }
+
+          if (!valid) {
+            localStorage.removeItem("gazeCalibrationData");
+            localStorage.removeItem("gazeCalibrationPlatform");
+            localStorage.removeItem("gazeCalibrationLoadedKey");
+            sessionStorage.removeItem("gazeOnlineClicks");
+            sessionStorage.removeItem("gazeBias");
+            blockExamForCalibration(
+              "No valid calibration is saved for this device. Return to the pre-exam setup and complete calibration.",
+            );
+            return;
+          }
+
+          window.examGazeCalibrationRecord = {
+            ...record,
+            ...response,
+            exists: calibrationExists,
+            calibrationData,
+          };
+          window.gazeCalibrationBlockReason = null;
+          window.gazeCalibrationReadyForExam = true;
+          window.resolveExamGazeCalibrationReady({ ready: true, platform, calibrationData });
+        } catch (error) {
+          console.error("Could not compare gaze calibration with Laravel:", error);
+          blockExamForCalibration(
+            `Could not verify your saved calibration: ${error.message || "Check your connection and return to the pre-exam setup."}`,
+          );
+        }
+      }
+
+      const registerStrikeFn = httpsCallable(functions, "registerExamStrike");
+      const getStrikeCountFn = httpsCallable(functions, "getExamStrikeCount");
+
+      const MAX_STRIKES = 50;
+      const STRIKE_LIMIT_DELAY_S = 5;
+      let examStrikeLimit = MAX_STRIKES;
+      let strikeLimitTriggered = false;
+
+      window.renderStrikes = function (count, confirmed = true) {
+        const el = document.getElementById("strikeBox");
+        if (!el) return;
+        const n = Number(count);
+        if (!Number.isFinite(n)) {
+          el.textContent = "Strikes: –";
+          return;
+        }
+        window.cheatingCount = n;
+        el.textContent = `Strikes: ${n}`;
+        el.classList.toggle("has-strikes", n > 0);
+        if (confirmed && n > examStrikeLimit) triggerStrikeLimit();
+      };
+
+      async function syncStrikesFromServer(examId) {
+        try {
+          const { data } = await getStrikeCountFn({ examId });
+          examStrikeLimit =
+            Number.isInteger(data.strikeLimit) &&
+            data.strikeLimit >= 1 &&
+            data.strikeLimit <= MAX_STRIKES
+              ? data.strikeLimit
+              : MAX_STRIKES;
+          window.renderStrikes(data.cheatingCount);
+          return true;
+        } catch (err) {
+          console.warn("Strike sync failed:", err);
+          return false;
+        }
+      }
+
+      async function sendStrike(examId, eventId) {
+        const RETRY = [
+          "functions/unavailable",
+          "functions/deadline-exceeded",
+          "functions/internal",
+        ];
+        let lastErr;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            return (await registerStrikeFn({ examId, eventId })).data;
+          } catch (err) {
+            lastErr = err;
+            if (!RETRY.includes(err.code)) break;
+            await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+          }
+        }
+        throw lastErr;
+      }
+
+      window.heartbeatInterval = null;
+      window.examToken = null;
+      window.examTokenRefreshInterval = null;
+      async function acceptLaravelSession(session) {
+        if (
+          !session ||
+          typeof session.accessToken !== "string" ||
+          typeof session.uid !== "string" ||
+          typeof session.examId !== "string" ||
+          typeof session.studentId !== "string"
+        ) {
+          blockExamForCalibration("Your Laravel session is missing. Sign in again.");
+          return;
+        }
+        window.__laravelSession = session;
+        window.examToken = session.accessToken;
+        window.authUid = session.uid;
+        window.laravelApiBaseUrl = session.apiBaseUrl;
+        window.examData = {
+          examId: session.examId,
+          studentId: session.studentId,
+          answers: {},
+        };
+        sessionStorage.setItem("examId", session.examId);
+        sessionStorage.setItem("studentId", session.studentId);
+        if (gazeBootstrapStarted) return;
+
+        gazeBootstrapStarted = true;
+        try {
+          await prepareExamGazeCalibration(session);
+          authReady = window.gazeCalibrationReadyForExam === true;
+        } catch (err) {
+          console.error("Exam gaze setup could not complete:", err);
+          blockExamForCalibration(
+            `Could not verify your saved calibration: ${err.message || "Check your connection."}`,
+          );
+          return;
+        }
+        if (authReady && window.domReady) {
+          restoreOrStartExam();
+        }
+      }
+
+      window.acceptLaravelExamSession = acceptLaravelSession;
+
+      window.answers = {};
+      window.waitForExamWrites = () => Promise.resolve();
+      window.strikes = window.strikes ?? 0;
+      window.examFinished = window.examFinished ?? false;
+      window.disableGazeDetection = false;
+      window.submitting = false;
+      window.cheatingCount = 0;
+      window.lastClippedCount = 0;
+      window.cheatClipIndex = parseInt(
+        localStorage.getItem("cheatClipIndex") ?? "0",
+        10,
+      );
+      window.cheatCaptureStream = null;
+      window.cameraCaptureStream = null;
+      window.cheatClipWindowStart = null;
+      window.cheatClipWindowStartCount = null;
+      const CHEAT_CLIP_DURATION_MS = 3000;
+      const CHEAT_CLIP_SEGMENT_MS = 8000;
+      const CHEAT_GROUP_WINDOW_MS = 3000;
+      const CHEAT_CLIP_MAX_BYTES = 2 * 1024 * 1024;
+      const PENDING_STILL_KEY = "pendingCheatStill";
+      const webmParserPromise =
+        import("https://cdn.jsdelivr.net/npm/@fix-webm-duration/parser@1.0.1/+esm").catch(
+          (err) => {
+            console.error("Could not load WebM duration parser:", err);
+            return null;
+          },
+        );
+      let studentId;
+      let answers = {};
+      // Flag to track if DOMContentLoaded ran
+      window.domReady = false;
+      window.hasSubmitted = window.hasSubmitted || false;
+      // Receive the bearer session from the parent Flutter view.
+      window.addEventListener("message", (event) => {
+        if (
+          event.source !== window.parent ||
+          event.origin !== window.location.origin
+        ) return;
+        void acceptLaravelSession(event.data);
+      });
+
+      // Listen for DOM ready
+      window.addEventListener("DOMContentLoaded", () => {
+        window.domReady = true;
+        const session = window.__laravelSession;
+        const examId = session?.examId || sessionStorage.getItem("examId");
+        const studentId =
+          session?.studentId || sessionStorage.getItem("studentId");
+
+        // If examData is already injected, continue exam flow
+        if (window.examData?.examId && window.examData?.studentId) {
+          restoreOrStartExam();
+        } else if (session?.accessToken && examId && studentId) {
+          void acceptLaravelSession(session);
+        }
+      });
+      if (window.__laravelSession?.accessToken) {
+        void acceptLaravelSession(window.__laravelSession);
+      }
+      let statusUnsub = null;
+      let teacherStopDetected = false;
+      let teacherStopHandling = false;
+
+      function beginTeacherStopHandling() {
+        teacherStopDetected = true;
+        if (teacherStopHandling) return;
+        teacherStopHandling = true;
+        window.hasSubmitted = true;
+        void handleTeacherStop();
+      }
+
+      function listenForStatusChanges(examId) {
+        if (statusUnsub) return;
+
+        const checkStatus = async () => {
+          try {
+            const state = await getStudentExamState(examId);
+            const attempt = state.attempt || {};
+            if (attempt.currentIndex === "stopped" && !teacherStopDetected) {
+              beginTeacherStopHandling();
+            } else if (["completed", "incomplete"].includes(attempt.status)) {
+              window.examFinished = true;
+              stopExamHeartbeat();
+              if (statusUnsub) clearInterval(statusUnsub);
+              statusUnsub = null;
+              cancelExamSnapshots();
+              window.sendToHost({ action: "finishExam", examId });
+            }
+          } catch (error) {
+            console.warn("Could not check exam status:", error);
+          }
+        };
+        void checkStatus();
+        statusUnsub = setInterval(checkStatus, 3000);
+      }
+
+      async function handleTeacherStop() {
+        window.examFinished = true;
+        window.allowStrikes = false;
+        window.disableGazeDetection = true;
+        window.skipIncompleteOnNextUnload = true;
+        showStopModal("submitting");
+
+        const startedAt = performance.now();
+        try {
+          const writeResult = await Promise.race([
+            window.waitForExamWrites().then(() => "drained"),
+            new Promise((resolve) =>
+              setTimeout(() => resolve("timed out"), 3000),
+            ),
+          ]);
+          console.log(
+            `[stop] pending writes ${writeResult}: ${Math.round(
+              performance.now() - startedAt,
+            )}ms`,
+          );
+        } catch (err) {
+          console.warn(
+            `[stop] waiting for pending writes failed after ${Math.round(
+              performance.now() - startedAt,
+            )}ms:`,
+            err,
+          );
+        }
+
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          const attemptStartedAt = performance.now();
+          const ok = await window.submitExam(true, { silent: true });
+          console.log(
+            `[stop] submit attempt ${attempt}: ${Math.round(
+              performance.now() - attemptStartedAt,
+            )}ms ok=${ok}`,
+          );
+          if (ok) return;
+          if (attempt < 3) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+          }
+        }
+
+        showStopModal("failed");
+      }
+
+      function showStopModal(state) {
+        document.getElementById("confirmModal").style.display = "none";
+        document.getElementById("answermodelneeded").style.display = "none";
+        document.getElementById("stopModal").style.display = "block";
+        const failed = state === "failed";
+        const submitted = state === "submitted";
+        document.getElementById("stopStatus").style.display =
+          failed || submitted ? "none" : "flex";
+        document.getElementById("stopFailed").style.display = failed
+          ? "block"
+          : "none";
+        document.getElementById("stopComplete").style.display = submitted
+          ? "block"
+          : "none";
+      }
+
+      function showStrikeLimitState(state) {
+        document.getElementById("confirmModal").style.display = "none";
+        document.getElementById("answermodelneeded").style.display = "none";
+        document.getElementById("strikeLimitMsg").textContent =
+          `You have gone over the limit of ${examStrikeLimit} strikes. ` +
+          "Your exam will be submitted automatically and marked as incomplete.";
+        document.getElementById("strikeLimitModal").style.display = "block";
+        document.getElementById("strikeLimitCountdown").style.display =
+          state === "countdown" ? "flex" : "none";
+        document.getElementById("strikeLimitSubmitting").style.display =
+          state === "submitting" ? "flex" : "none";
+        document.getElementById("strikeLimitFailed").style.display =
+          state === "failed" ? "block" : "none";
+      }
+
+      async function submitForStrikeLimit() {
+        showStrikeLimitState("submitting");
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          if (await window.submitExam(true, { silent: true })) return;
+          if (attempt < 3) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+          }
+        }
+        showStrikeLimitState("failed");
+      }
+
+      function triggerStrikeLimit() {
+        if (
+          strikeLimitTriggered ||
+          window.examFinished ||
+          window.submitting ||
+          window.hasSubmitted
+        ) {
+          return;
+        }
+        strikeLimitTriggered = true;
+
+        window.hasSubmitted = true;
+        window.examFinished = true;
+        window.allowStrikes = false;
+        window.disableGazeDetection = true;
+        window.skipIncompleteOnNextUnload = true;
+
+        let secondsLeft = STRIKE_LIMIT_DELAY_S;
+        const secondsEl = document.getElementById("strikeLimitSeconds");
+        secondsEl.textContent = secondsLeft;
+        showStrikeLimitState("countdown");
+
+        const timer = setInterval(() => {
+          secondsLeft--;
+          if (secondsLeft > 0) {
+            secondsEl.textContent = secondsLeft;
+            return;
+          }
+          clearInterval(timer);
+          submitForStrikeLimit();
+        }, 1000);
+      }
+
+      document.getElementById("strikeLimitRetryBtn").onclick =
+        submitForStrikeLimit;
+
+      document.getElementById("stopRetryBtn").onclick = async () => {
+        showStopModal("submitting");
+        if (!(await window.submitExam(true, { silent: true }))) {
+          showStopModal("failed");
+        }
+      };
+      function listenForExamDeviceMode(examId) {
+        if (window.__examDocListener) return window.__examDeviceModeReady;
+
+        window.__examDocListener = () => {};
+        window.__examDeviceModeReady = getStudentExamState(examId).then(
+          (state) => {
+            const exam = state.exam || state.metadata || {};
+            if (!Object.keys(exam).length) {
+              throw new Error(`Exam ${examId} does not exist.`);
+            }
+            const isPc = exam.isPc !== false;
+            window.__examIsPcDoc = isPc;
+            console.log("Exam device mode:", isPc ? "PC" : "Mobile");
+            return isPc;
+          },
+          (error) => {
+            console.error("Could not read exam device mode:", error);
+            throw error;
+          },
+        );
+
+        return window.__examDeviceModeReady;
+      }
+
+      function getStudentExamState(examId) {
+        return laravelRequest(
+          `/api/student/exams/${encodeURIComponent(examId)}`,
+        );
+      }
+
+      async function getCurrentIdToken() {
+        return window.examToken || null;
+      }
+
+      async function sendExamHeartbeat() {
+        if (
+          !window.examData?.examId ||
+          !window.authUid ||
+          window.examFinished ||
+          window.submitting
+        )
+          return;
+
+        try {
+          const heartbeatFn = httpsCallable(functions, "recordExamHeartbeat");
+          await heartbeatFn({
+            examId: window.examData.examId,
+            studentId: window.authUid,
+            camera: window.getCameraHealth?.() ?? null,
+          });
+
+        } catch (err) {
+          console.warn("Heartbeat failed:", err);
+        }
+      }
+
+      function startExamHeartbeat() {
+        if (window.heartbeatInterval) clearInterval(window.heartbeatInterval);
+        sendExamHeartbeat();
+        window.heartbeatInterval = setInterval(() => {
+          if (!window.examFinished) {
+            sendExamHeartbeat();
+          }
+        }, 60000);
+      }
+
+      function stopExamHeartbeat() {
+        if (window.heartbeatInterval) {
+          clearInterval(window.heartbeatInterval);
+          window.heartbeatInterval = null;
+        }
+      }
+
+      let startingExam = false;
+
+      async function restoreOrStartExam() {
+        if (startingExam || window.examReady) return;
+        startingExam = true;
+        try {
+          await runExamStartup();
+        } catch (err) {
+          console.error("Exam startup failed:", err);
+          showQuestionsError();
+        } finally {
+          startingExam = false;
+        }
+      }
+
+      async function runExamStartup() {
+        if (!authReady) {
+          console.log("Laravel session not ready yet, delaying exam start...");
+          return;
+        }
+        const { examId, studentId } = window.examData || {};
+        if (!examId) return;
+        listenForStatusChanges(examId);
+        const startResult = await laravelRequest(
+          `/api/exams/${encodeURIComponent(examId)}/start`,
+          { method: "POST", data: {} },
+        );
+        if (startResult.currentIndex === "stopped") {
+          beginTeacherStopHandling();
+          return;
+        }
+        let deviceModeTimeout;
+        try {
+          await Promise.race([
+            listenForExamDeviceMode(examId),
+            new Promise((_, reject) => {
+              deviceModeTimeout = setTimeout(
+                () => reject(new Error("Timed out reaching the exam.")),
+                20000,
+              );
+            }),
+          ]);
+        } catch (err) {
+          console.error(
+            "Exam startup stopped because device mode is unavailable.",
+            err,
+          );
+          window.__examDocListener?.();
+          window.__examDocListener = null;
+          window.__examDeviceModeReady = null;
+          showQuestionsError();
+          return;
+        } finally {
+          clearTimeout(deviceModeTimeout);
+        }
+
+        const currentState = await getStudentExamState(examId);
+        const attempt = currentState.attempt || {};
+        if (attempt.currentIndex === "stopped") {
+          beginTeacherStopHandling();
+          return;
+        }
+        if (["completed", "incomplete"].includes(attempt.status)) {
+          window.sendToHost({ action: "finishExam", examId });
+          return;
+        }
+        window.isReloadSession = false;
+
+        const wasStarted = sessionStorage.getItem("examStarted") === "1";
+        if (wasStarted) {
+          window.examStarted = true;
+          window.allowStrikes = true;
+          window.startRings?.();
+          document.getElementById("examGate").style.display = "none";
+          document.getElementById("examCard").style.display = "block";
+        } else {
+          window.examStarted = false;
+          window.allowStrikes = false;
+          document.getElementById("examGate").style.display = "block";
+          document.getElementById("examCard").style.display = "none";
+        }
+
+        // Kick off exam flow if fresh
+        void takeEntrySnapshot().catch((err) =>
+          console.error("Entry snapshot failed:", err),
+        );
+        startExamHeartbeat();
+        startCountdownFromLaravel(examId, currentState.exam || currentState.metadata);
+        window.strikesLoadedPromise = loadExistingStrikes();
+        await window.reloadExamQuestions();
+        await window.strikesLoadedPromise;
+        flushPendingStill(examId).catch((err) =>
+          console.warn("Pending still upload failed:", err),
+        );
+        window.examReady = true;
+        setTimeout(() => {
+          window.isReloadSession = false;
+          //loadExistingStrikes();
+        }, 50);
+      }
+
+      const urlParams = new URLSearchParams(window.location.search);
+      const examId = urlParams.get("examId");
+      const urlStudentId = urlParams.get("studentId");
+
+      // Mobile WebView: no parent window to post the ids, so read them from the URL
+      if (examId && urlStudentId && !window.examData) {
+        window.examData = { examId, studentId: urlStudentId, answers: {} };
+        sessionStorage.setItem("examId", examId);
+        sessionStorage.setItem("studentId", urlStudentId);
+      }
+
+      history.replaceState(
+        {},
+        "",
+        examId
+          ? `?examId=${encodeURIComponent(examId)}`
+          : window.location.pathname,
+      );
+      function getLiveCameraStream() {
+        const stream = document.getElementById("input_video")?.srcObject;
+        if (
+          stream?.active &&
+          stream.getVideoTracks().some((track) => track.readyState === "live")
+        ) {
+          return stream;
+        }
+        return null;
+      }
+
+      async function startCameraCapture() {
+        const liveStream = getLiveCameraStream();
+        if (liveStream) {
+          window.cameraCaptureStream = liveStream;
+          return true;
+        }
+
+        if (
+          !navigator.mediaDevices?.getUserMedia &&
+          !window.cameraCaptureStream?.active
+        ) {
+          console.warn("Camera capture is not supported in this browser.");
+          return false;
+        }
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "user",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+          window.cameraCaptureStream = stream;
+          return true;
+        } catch (err) {
+          console.warn("Camera permission failed or was cancelled:", err);
+          return false;
+        }
+      }
+
+      function isHealthyScreenStream(stream) {
+        const track = stream?.getVideoTracks?.()[0];
+        return !!stream?.active && track?.readyState === "live";
+      }
+
+      window.receiveScreenStream = function receiveScreenStream(stream) {
+        if (!stream) return false;
+        const tracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
+        if (!tracks || tracks.length === 0 || !isHealthyScreenStream(stream)) {
+          console.warn(
+            "Received screen stream is inactive or has no live video track.",
+          );
+          return false;
+        }
+
+        const track = tracks[0];
+        const settings = track.getSettings?.() || {};
+        const displaySurface = settings.displaySurface || "monitor";
+        const allowed =
+          displaySurface === "monitor" || displaySurface === "window";
+
+        if (!allowed) {
+          stream.getTracks().forEach((t) => t.stop());
+          console.warn("Rejected non-full-screen screen stream.");
+          return false;
+        }
+
+        if (window.cheatCaptureStream && window.cheatCaptureStream !== stream) {
+          window.cheatCaptureStream.getTracks().forEach((t) => t.stop());
+        }
+
+        window.cheatCaptureStream = stream;
+        track.addEventListener("ended", () => {
+          if (window.cheatCaptureStream === stream) {
+            window.cheatCaptureStream = null;
+          }
+        });
+
+        return true;
+      };
+      window.__inheritedParentScreen = false;
+      function isPcExam() {
+        if (typeof window.__examIsPcDoc === "boolean") {
+          return window.__examIsPcDoc;
+        }
+        try {
+          if (typeof window.parent.__examIsPc === "boolean") {
+            return window.parent.__examIsPc;
+          }
+        } catch (err) {
+          console.warn("Could not read the exam device setting:", err);
+        }
+        return true;
+      }
+
+      function tryInheritParentScreenStream() {
+        if (!isPcExam()) return false;
+        if (isHealthyScreenStream(window.cheatCaptureStream))
+          return true;
+        try {
+          const parentStream =
+            window.parent && window.parent.__examScreenStream;
+          if (parentStream) {
+            const ok = window.receiveScreenStream(parentStream);
+            if (ok) {
+              window.__inheritedParentScreen = true;
+              if (ok) {
+                window.__inheritedParentScreen = true;
+  
+                console.log("Inherited screen-share stream from parent app.");
+                return true;
+              }
+              console.log("Inherited screen-share stream from parent app.");
+              return true;
+            }
+          }
+        } catch (err) {
+          console.warn("Could not inherit parent screen stream:", err);
+        }
+        return false;
+      }
+      tryInheritParentScreenStream();
+
+      async function startScreenCapture() {
+        if (!isPcExam()) return false;
+        if (tryInheritParentScreenStream()) return true;
+        if (isHealthyScreenStream(window.cheatCaptureStream)) {
+          return true;
+        }
+
+        if (
+          !navigator.mediaDevices ||
+          !navigator.mediaDevices.getDisplayMedia
+        ) {
+          console.warn("Screen capture is not supported in this browser.");
+          return false;
+        }
+
+        try {
+          const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              displaySurface: "monitor",
+              frameRate: 10,
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+
+          const track = stream.getVideoTracks()[0];
+          if (!track) {
+            stream.getTracks().forEach((t) => t.stop());
+            throw new Error("No screen track available");
+          }
+
+          const settings = track.getSettings?.() || {};
+          const displaySurface = settings.displaySurface || "";
+          const isFullScreenShare =
+            displaySurface === "monitor" || displaySurface === "window";
+
+          if (!isFullScreenShare) {
+            stream.getTracks().forEach((t) => t.stop());
+            console.warn(
+              "Full screen share required; ignoring tab/window share.",
+            );
+            return false;
+          }
+
+          track.addEventListener("ended", () => {
+            window.cheatCaptureStream = null;
+          });
+
+          window.cheatCaptureStream = stream;
+          return true;
+        } catch (err) {
+          console.warn(
+            "Screen capture permission failed or was cancelled:",
+            err,
+          );
+          return false;
+        }
+      }
+
+      window.startScreenCapture = startScreenCapture;
+      const reshareButton = document.getElementById("reshareBtn");
+      const reshareError = document.getElementById("reshareErr");
+      reshareButton.addEventListener("click", async () => {
+        reshareButton.disabled = true;
+        reshareError.style.display = "none";
+        try {
+          const restored = await startScreenCapture();
+          if (!restored) reshareError.style.display = "block";
+        } finally {
+          reshareButton.disabled = false;
+        }
+      });
+
+      function getCheatGroupRange() {
+        const currentCount = Number(window.cheatingCount || 0);
+        const now = Date.now();
+
+        if (!window.cheatClipWindowStart || !window.cheatClipWindowStartCount) {
+          window.cheatClipWindowStart = now;
+          window.cheatClipWindowStartCount = currentCount;
+        }
+
+        if (now - window.cheatClipWindowStart > CHEAT_GROUP_WINDOW_MS) {
+          window.cheatClipWindowStart = now;
+          window.cheatClipWindowStartCount = currentCount;
+        }
+
+        return {
+          start: Number(window.cheatClipWindowStartCount || 0),
+          end: currentCount,
+        };
+      }
+
+      function pickMimeType() {
+        const types = [
+          "video/webm;codecs=vp9",
+          "video/webm;codecs=vp8",
+          "video/webm",
+          "video/mp4",
+        ];
+
+        return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+      }
+
+      async function setWebmDuration(blob, durationMs) {
+        const parser = await webmParserPromise;
+        if (!parser) return blob;
+
+        const file = await parser.WebmFile.fromBlob(blob);
+        const segment = file.getSectionById(0x8538067);
+        const info = segment?.getSectionById(0x549a966);
+        const timecodeScale = info?.getSectionById(0xad7b1);
+        if (!segment || !info || !timecodeScale) {
+          throw new Error("WebM duration metadata sections are missing.");
+        }
+
+        timecodeScale.setValue(1_000_000);
+        let duration = info.getSectionById(0x489);
+        if (duration) {
+          duration.setValue(durationMs);
+        } else {
+          duration = new parser.WebmFloat("Duration");
+          duration.setValue(durationMs);
+          info.data.push({ id: 0x489, data: duration });
+        }
+
+        info.updateByData();
+        segment.updateByData();
+        file.updateByData();
+        return file.toBlob(blob.type);
+      }
+
+      function recordBlob(
+        stream,
+        durationMs,
+        label,
+        videoBitsPerSecond = 800_000,
+      ) {
+        return new Promise((resolve) => {
+          if (!stream?.active || typeof MediaRecorder === "undefined") {
+            console.warn(
+              `${label} recording requires MediaRecorder and an active stream.`,
+            );
+            resolve(null);
+            return;
+          }
+
+          let recorder;
+          try {
+            const mimeType = pickMimeType();
+            recorder = new MediaRecorder(stream, {
+              ...(mimeType ? { mimeType } : {}),
+              videoBitsPerSecond,
+            });
+          } catch (err) {
+            console.warn("MediaRecorder failed:", err);
+            resolve(null);
+            return;
+          }
+
+          const chunks = [];
+          let recordingStartedAt = performance.now();
+          let timeoutId;
+          let settled = false;
+          const settle = (blob) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            const elapsedDurationMs = Math.round(
+              performance.now() - recordingStartedAt,
+            );
+            if (elapsedDurationMs < durationMs - 100) {
+              console.error(
+                `${label} recorder stopped before its target duration`,
+                {
+                  requestedDurationMs: durationMs,
+                  elapsedDurationMs,
+                },
+              );
+            }
+            console.info(`${label} clip recording finished`, {
+              requestedDurationMs: durationMs,
+              elapsedDurationMs,
+              blobBytes: blob?.size ?? 0,
+            });
+            resolve(blob);
+          };
+
+          recorder.ondataavailable = (event) => {
+            if (event.data?.size > 0) chunks.push(event.data);
+          };
+          recorder.onstop = async () => {
+            if (!chunks.length) {
+              settle(null);
+              return;
+            }
+
+            const rawBlob = new Blob(chunks, {
+              type: recorder.mimeType || "video/webm",
+            });
+            if (!rawBlob.type.includes("webm")) {
+              settle(rawBlob);
+              return;
+            }
+
+            try {
+              const elapsedDurationMs = performance.now() - recordingStartedAt;
+              const fixedBlob = await setWebmDuration(
+                rawBlob,
+                elapsedDurationMs,
+              );
+              if (fixedBlob !== rawBlob) {
+                console.info(`${label} WebM duration metadata set.`, {
+                  durationMs: Math.round(elapsedDurationMs),
+                });
+              }
+              settle(fixedBlob);
+            } catch (err) {
+              console.error(
+                `${label} WebM duration metadata repair failed; keeping raw recording.`,
+                err,
+              );
+              settle(rawBlob);
+            }
+          };
+          recorder.onerror = (event) => {
+            console.warn("MediaRecorder error:", event.error);
+            settle(null);
+          };
+
+          try {
+            recorder.start(250);
+            recordingStartedAt = performance.now();
+            timeoutId = setTimeout(() => {
+              if (recorder.state !== "inactive") recorder.stop();
+            }, durationMs);
+          } catch (err) {
+            console.warn("MediaRecorder could not start:", err);
+            settle(null);
+          }
+        });
+      }
+
+      async function recordCameraBlob(durationMs) {
+        const video = document.getElementById("input_video");
+        if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+          console.warn("Camera video is not ready to record.");
+          return null;
+        }
+        if (typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+          console.warn(
+            "Canvas capture is unavailable; recording camera track directly.",
+          );
+          return recordBlob(window.cameraCaptureStream, durationMs, "camera");
+        }
+
+        const maxWidth = 640;
+        const scale = Math.min(1, maxWidth / (video.videoWidth || maxWidth));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round((video.videoWidth || 640) * scale);
+        canvas.height = Math.round((video.videoHeight || 480) * scale);
+        const context = canvas.getContext("2d");
+        if (!context) {
+          console.warn("Could not create a camera recording canvas.");
+          return null;
+        }
+
+        const stream = canvas.captureStream(10);
+        let drawTimer;
+        const drawFrame = () => {
+          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          }
+          drawTimer = setTimeout(drawFrame, 100);
+        };
+
+        drawFrame();
+        try {
+          return await recordBlob(stream, durationMs, "camera", 400_000);
+        } finally {
+          clearTimeout(drawTimer);
+          stream.getTracks().forEach((track) => track.stop());
+        }
+      }
+
+      class RingRecorder {
+        constructor(getStream, label, segMs = CHEAT_CLIP_SEGMENT_MS) {
+          this.getStream = getStream;
+          this.label = label;
+          this.segMs = segMs;
+          this.stopped = true;
+          this.staggerTimer = null;
+          this.slots = [0, 1].map(() => ({
+            rec: null,
+            startedAt: 0,
+            chunks: [],
+            held: false,
+            retryTimer: null,
+            segmentTimer: null,
+            captureTimer: null,
+            onFinish: null,
+          }));
+        }
+
+        start() {
+          if (!this.stopped) return;
+          this.stopped = false;
+          this._run(this.slots[0]);
+          this.staggerTimer = setTimeout(
+            () => this._run(this.slots[1]),
+            this.segMs / 2,
+          );
+        }
+
+        stop() {
+          this.stopped = true;
+          clearTimeout(this.staggerTimer);
+          for (const slot of this.slots) {
+            clearTimeout(slot.retryTimer);
+            clearTimeout(slot.segmentTimer);
+            if (slot.rec?.state === "recording") slot.rec.stop();
+          }
+        }
+
+        capture(postMs) {
+          const slot = this.slots
+            .filter(
+              (candidate) =>
+                candidate.rec?.state === "recording" && !candidate.held,
+            )
+            .sort((a, b) => a.startedAt - b.startedAt)[0];
+          if (!slot) return Promise.resolve(null);
+
+          slot.held = true;
+          return new Promise((resolve) => {
+            slot.onFinish = resolve;
+            slot.captureTimer = setTimeout(() => {
+              if (slot.rec?.state === "recording") slot.rec.stop();
+              else resolve(null);
+            }, postMs);
+          });
+        }
+
+        _run(slot) {
+          if (this.stopped) return;
+          const stream = this.getStream();
+          if (!stream?.active || typeof MediaRecorder === "undefined") {
+            slot.retryTimer = setTimeout(() => this._run(slot), 1000);
+            return;
+          }
+
+          let recorder;
+          try {
+            const mimeType = pickMimeType();
+            recorder = new MediaRecorder(stream, {
+              ...(mimeType ? { mimeType } : {}),
+              videoBitsPerSecond: 800_000,
+            });
+          } catch (err) {
+            console.warn(`${this.label} ring recorder failed:`, err);
+            slot.retryTimer = setTimeout(() => this._run(slot), 2000);
+            return;
+          }
+
+          const chunks = [];
+          slot.rec = recorder;
+          slot.chunks = chunks;
+          slot.startedAt = performance.now();
+          recorder.ondataavailable = (event) => {
+            if (event.data?.size > 0) chunks.push(event.data);
+          };
+          recorder.onstop = async () => {
+            clearTimeout(slot.segmentTimer);
+            clearTimeout(slot.captureTimer);
+            const onFinish = slot.onFinish;
+            slot.onFinish = null;
+            slot.held = false;
+
+            if (onFinish) {
+              let blob = chunks.length
+                ? new Blob(chunks, {
+                    type: recorder.mimeType || "video/webm",
+                  })
+                : null;
+              if (blob?.type.includes("webm")) {
+                try {
+                  blob = await setWebmDuration(
+                    blob,
+                    performance.now() - slot.startedAt,
+                  );
+                } catch (err) {
+                  console.warn(`${this.label} ring duration fix failed:`, err);
+                }
+              }
+              onFinish(blob);
+            }
+
+            slot.chunks = [];
+            if (!this.stopped) this._run(slot);
+          };
+          recorder.onerror = (event) => {
+            console.warn(`${this.label} ring recorder error:`, event.error);
+            if (recorder.state === "recording") recorder.stop();
+          };
+          recorder.start(250);
+          slot.segmentTimer = setTimeout(() => {
+            if (!slot.held && recorder.state === "recording") recorder.stop();
+          }, this.segMs);
+        }
+      }
+
+      window.cameraRing = new RingRecorder(
+        () => getLiveCameraStream() || window.cameraCaptureStream,
+        "camera",
+      );
+      window.screenRing = new RingRecorder(
+        () =>
+          window.cheatCaptureStream?.active ? window.cheatCaptureStream : null,
+        "screen",
+      );
+      window.startRings = function startRings() {};
+      window.stopRings = function stopRings() {
+        window.cameraRing.stop();
+        window.screenRing.stop();
+      };
+
+      function withTimeout(promise, ms) {
+        let timeoutId;
+        return Promise.race([
+          promise,
+          new Promise((resolve) => {
+            timeoutId = setTimeout(() => resolve(null), ms);
+          }),
+        ]).finally(() => clearTimeout(timeoutId));
+      }
+
+      function stillFromVideo(video, maxWidth = 640, quality = 0.7) {
+        return new Promise((resolve) => {
+          if (
+            !video ||
+            !video.videoWidth ||
+            video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
+          ) {
+            resolve(null);
+            return;
+          }
+
+          const scale = Math.min(1, maxWidth / video.videoWidth);
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(video.videoWidth * scale);
+          canvas.height = Math.round(video.videoHeight * scale);
+          const context = canvas.getContext("2d");
+          if (!context) {
+            resolve(null);
+            return;
+          }
+
+          try {
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+          } catch (err) {
+            console.warn("Could not capture backup still:", err);
+            resolve(null);
+          }
+        });
+      }
+
+      async function stillFromStream(stream) {
+        if (!stream?.active) return null;
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        try {
+          await video.play();
+          if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+            await new Promise((resolve) =>
+              video.addEventListener("loadeddata", resolve, { once: true }),
+            );
+          }
+          return await stillFromVideo(video, 960, 0.6);
+        } catch (err) {
+          console.warn("Screen still failed:", err);
+          return null;
+        } finally {
+          video.srcObject = null;
+        }
+      }
+
+      function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      async function savePendingStill(examId, startedAt, startCount, stills) {
+        try {
+          if (!Object.keys(stills).length) return;
+          const data = { examId, uid: window.authUid, startedAt, startCount };
+          for (const [kind, blob] of Object.entries(stills)) {
+            data[kind] = await blobToDataUrl(blob);
+          }
+          localStorage.setItem(PENDING_STILL_KEY, JSON.stringify(data));
+        } catch (err) {
+          console.warn("Could not save backup still:", err);
+        }
+      }
+
+      function clearPendingStill(startedAt) {
+        try {
+          const saved = JSON.parse(
+            localStorage.getItem(PENDING_STILL_KEY) || "null",
+          );
+          if (!saved || saved.startedAt === startedAt) {
+            localStorage.removeItem(PENDING_STILL_KEY);
+          }
+        } catch (err) {
+          console.warn("Could not read saved backup still:", err);
+          localStorage.removeItem(PENDING_STILL_KEY);
+        }
+      }
+
+      async function flushPendingStill(examId) {
+        let pending = null;
+        try {
+          pending = JSON.parse(
+            localStorage.getItem(PENDING_STILL_KEY) || "null",
+          );
+        } catch (err) {
+          console.warn("Could not read pending backup still:", err);
+          localStorage.removeItem(PENDING_STILL_KEY);
+        }
+        if (!pending) return;
+
+        if (pending.examId !== examId || pending.uid !== window.authUid) {
+          localStorage.removeItem(PENDING_STILL_KEY);
+          return;
+        }
+
+        const blobs = {};
+        for (const kind of ["camera", "screen"]) {
+          if (pending[kind]) {
+            blobs[kind] = await (await fetch(pending[kind])).blob();
+          }
+        }
+        if (!Object.keys(blobs).length) {
+          localStorage.removeItem(PENDING_STILL_KEY);
+          return;
+        }
+
+        const upload = await uploadCheatClip(
+          examId,
+          blobs,
+          pending.startedAt,
+          pending.startCount,
+          pending.startCount,
+        );
+        if (upload.uploaded) clearPendingStill(pending.startedAt);
+      }
+
+      async function recordCheatClip(examId) {
+        if (!examId || window.submitting) return;
+        // Strikes during recording are included in the clip's end count.
+        if (window.cheatClipBusy) return;
+        if (Number(window.cheatingCount || 0) <= window.lastClippedCount) {
+          return;
+        }
+        const awayStartedAt = Number(window.awayStartedAt) || 0;
+        window.cheatClipBusy = true;
+
+        const stills = {};
+        const startedAt = awayStartedAt || Date.now();
+        const startCount = window.lastClippedCount + 1;
+        let endCount = startCount;
+        let videoBlobs = {};
+        let stillUpload = { clipNumber: null, uploaded: false };
+
+        try {
+          const cameraStream =
+            getLiveCameraStream() || window.cameraCaptureStream;
+          if (!cameraStream?.active) await startCameraCapture();
+          const hasCamera = Boolean(
+            (getLiveCameraStream() || window.cameraCaptureStream)?.active,
+          );
+          tryInheritParentScreenStream();
+          const screenStream =
+            isPcExam() && window.cheatCaptureStream?.active
+              ? window.cheatCaptureStream
+              : null;
+
+          const cameraRecording = hasCamera
+            ? recordCameraBlob(CHEAT_CLIP_DURATION_MS)
+            : Promise.resolve(null);
+          const screenRecording = screenStream
+            ? recordBlob(screenStream, CHEAT_CLIP_DURATION_MS, "screen")
+            : Promise.resolve(null);
+
+          if (!screenStream && !hasCamera) {
+            console.warn(
+              "No screen or camera capture available, skipping clip.",
+            );
+            return;
+          }
+
+          const cameraStillPromise = (async () => {
+            const still = await stillFromVideo(
+              document.getElementById("input_video"),
+            );
+            if (still || !hasCamera) return still;
+            return withTimeout(
+              stillFromStream(
+                getLiveCameraStream() || window.cameraCaptureStream,
+              ),
+              1000,
+            );
+          })();
+          const screenStillPromise = screenStream
+            ? withTimeout(stillFromStream(screenStream), 2000).then(
+                (screenStill) => screenStill,
+              )
+            : Promise.resolve(null);
+
+          const stillUploadPromise = Promise.all([
+            cameraStillPromise,
+            screenStillPromise,
+          ]).then(async ([cameraStill, screenStill]) => {
+            if (cameraStill) stills.camera = cameraStill;
+            if (screenStill) stills.screen = screenStill;
+            if (!Object.keys(stills).length) {
+              return { clipNumber: null, uploaded: false };
+            }
+            try {
+              await savePendingStill(examId, startedAt, startCount, stills);
+            } catch (err) {
+              console.warn("Could not save backup still locally:", err);
+            }
+            return uploadCheatClip(
+              examId,
+              stills,
+              startedAt,
+              startCount,
+              startCount,
+            );
+          }).catch((err) => {
+            console.error("Could not prepare backup still:", err);
+            return { clipNumber: null, uploaded: false };
+          });
+
+          const [screenBlob, cameraBlob, stillResult] = await Promise.all([
+            screenRecording,
+            cameraRecording,
+            stillUploadPromise,
+          ]);
+          if (screenBlob) {
+            videoBlobs.screen = screenBlob;
+          } else if (stills.screen) {
+            console.warn("Screen clip failed, using photo.");
+          }
+          if (cameraBlob) {
+            videoBlobs.camera = cameraBlob;
+          } else if (stills.camera) {
+            console.warn("Camera clip failed, using photo.");
+          }
+
+          endCount = Number(window.cheatingCount || startCount);
+          window.lastClippedCount = endCount;
+          stillUpload = stillResult;
+        } catch (err) {
+          console.error("Cheat clip error:", err);
+        } finally {
+          window.cheatClipBusy = false;
+        }
+
+        if (!Object.keys(videoBlobs).length) {
+          if (stillUpload.uploaded) clearPendingStill(startedAt);
+          return;
+        }
+        const videoUpload = await uploadCheatClip(
+          examId,
+          videoBlobs,
+          startedAt,
+          startCount,
+          endCount,
+          stillUpload.clipNumber,
+        );
+        if (videoUpload.uploaded) clearPendingStill(startedAt);
+      }
+
+      async function uploadCheatClip(
+        examId,
+        blobs,
+        startedAt,
+        startCount,
+        endCount,
+        clipNumber = null,
+      ) {
+        let data;
+        const parts = {};
+        for (const [kind, blob] of Object.entries(blobs)) {
+          parts[kind] = blob.type.startsWith("image/")
+            ? "image/jpeg"
+            : blob.type.startsWith("video/mp4")
+              ? "video/mp4"
+              : "video/webm";
+        }
+        try {
+          const requestFn = httpsCallable(functions, "getCheatClipUploadUrl");
+          const response = await requestFn({
+            examId,
+            occurredAt: startedAt,
+            cheatCount: endCount,
+            startCheatCount: startCount,
+            endCheatCount: endCount,
+            parts,
+            clipNumber,
+          });
+          data = response.data;
+        } catch (err) {
+          console.error("Cheat clip URL request failed:", err);
+          return { clipNumber: null, uploaded: false };
+        }
+
+        try {
+          await Promise.all(
+            Object.entries(blobs).map(async ([kind, blob]) => {
+              const upload = data?.uploads?.[kind];
+              if (!upload?.uploadUrl) {
+                throw new Error(`No signed URL returned for ${kind} clip`);
+              }
+              await window.uploadExamMedia(upload, blob);
+              console.log(`${kind} cheat clip uploaded:`, upload.filePath);
+            }),
+          );
+        } catch (err) {
+          console.error("Cheat clip upload error:", err);
+          return { clipNumber: data.clipNumber, uploaded: false };
+        }
+
+        try {
+          const finalizeFn = httpsCallable(functions, "getCheatClipUploadUrl");
+          await finalizeFn({
+            examId,
+            occurredAt: startedAt,
+            cheatCount: endCount,
+            startCheatCount: startCount,
+            endCheatCount: endCount,
+            parts,
+            clipNumber: data.clipNumber,
+            finalize: true,
+          });
+        } catch (err) {
+          console.error("Cheat clip finalization failed:", err);
+          return { clipNumber: data.clipNumber, uploaded: false };
+        }
+        return { clipNumber: data.clipNumber, uploaded: true };
+      }
+
+      window.reportProctorEvent = function (type, durationMs = 0) {
+        const examId = window.examData?.examId;
+        if (
+          !examId ||
+          !window.authUid ||
+          window.examFinished ||
+          window.submitting
+        )
+          return;
+        httpsCallable(
+          functions,
+          "reportProctorEvent",
+        )({
+          examId,
+          eventId: crypto.randomUUID(),
+          type,
+          durationMs: Math.round(durationMs),
+          clientTs: Date.now(),
+        }).catch((err) => console.warn("Proctor event failed:", err));
+      };
+
+    
+      const SNAPSHOTS_PER_HOUR = 4;
+      window.examSnapshotsSchedule = null;
+      window.snapshotsTaken = 0;
+      window.totalSnapshotsExpected = 0;
+
+      // Small seeded random generator so the schedule is the SAME after a page reload.
+      function hashSeed(str) {
+        let h = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      }
+
+      function mulberry32(a) {
+        return () => {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      async function captureExamSnapshot(snapshotNumber) {
+        if (window.examFinished || window.submitting || window.hasSubmitted) return true;
+        // The entry snapshot can run before the gate opens.
+        // Later snapshots require the exam to have started.
+        if (snapshotNumber > 1 && !window.examStarted) return true;
+
+        const examId = window.examData?.examId;
+        if (!examId || !window.authUid) return false;
+
+        console.log(
+          `[snapshot ${snapshotNumber}/${window.totalSnapshotsExpected}] Capturing...`,
+        );
+
+        // Capture whatever is available: camera and/or screen. One failing must not lose the other.
+        const blobs = {};
+        try {
+          const cameraBlob = await stillFromVideo(
+            document.getElementById("input_video"),
+            640,
+            0.7,
+          );
+          if (cameraBlob) blobs.camera = cameraBlob;
+        } catch (err) {
+          console.warn(`[snapshot ${snapshotNumber}] camera capture failed:`, err);
+        }
+
+        if (isPcExam()) tryInheritParentScreenStream();
+        if (isPcExam() && window.cheatCaptureStream?.active) {
+          try {
+            const screenBlob = await withTimeout(
+              stillFromStream(window.cheatCaptureStream),
+              2000,
+            );
+            if (screenBlob) blobs.screen = screenBlob;
+          } catch (err) {
+            console.warn(`[snapshot ${snapshotNumber}] screen capture failed:`, err);
+          }
+        }
+
+        if (!Object.keys(blobs).length) {
+          console.warn(`[snapshot ${snapshotNumber}] nothing captured, skipping`);
+          return false;
+        }
+
+        const parts = {};
+        for (const kind of Object.keys(blobs)) parts[kind] = "image/jpeg";
+
+        const occurredAt = Date.now();
+        const requestFn = httpsCallable(functions, "getExamSnapshotUploadUrl");
+
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          if (window.examFinished || window.submitting || window.hasSubmitted) return true;
+
+          try {
+            // 1) get signed URLs
+            const { data } = await requestFn({
+              examId,
+              snapshotNumber,
+              occurredAt,
+              parts,
+            });
+
+            // 2) upload each image
+            await Promise.all(
+              Object.entries(blobs).map(async ([kind, blob]) => {
+                const upload = data.uploads?.[kind];
+                if (!upload?.uploadUrl) {
+                  throw new Error(`No upload URL returned for ${kind}`);
+                }
+                if (blob.size > upload.maxBytes) {
+                  throw new Error(`${kind} snapshot is too large (${blob.size} bytes)`);
+                }
+
+                await window.uploadExamMedia(upload, blob);
+              }),
+            );
+
+            window.snapshotsTaken++;
+            console.log(
+              `[snapshot ${snapshotNumber}] done (${window.snapshotsTaken}/${window.totalSnapshotsExpected})`,
+            );
+            return true;
+          } catch (err) {
+            console.error(`[snapshot ${snapshotNumber}] attempt ${attempt} failed:`, err);
+
+            if (
+              [
+                "functions/already-exists",
+                "functions/permission-denied",
+                "functions/invalid-argument",
+              ].includes(err.code)
+            ) {
+              return true;
+            }
+            if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+        return false;
+      }
+
+      window.entrySnapshotStarted = false;
+
+      async function takeEntrySnapshot() {
+        if (window.entrySnapshotStarted) return;
+        window.entrySnapshotStarted = true;
+
+        try {
+          await withTimeout(
+            Promise.resolve(window.examCameraReady).catch(() => null),
+            15000,
+          );
+          const video = document.getElementById("input_video");
+          const deadline = Date.now() + 5000;
+          while (
+            Date.now() < deadline &&
+            !(video?.videoWidth &&
+              video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            if (window.examFinished || window.submitting || window.hasSubmitted) {
+              return;
+            }
+            if (await captureExamSnapshot(1)) return;
+            if (attempt < 3) {
+              await new Promise((resolve) => setTimeout(resolve, 3000 * attempt));
+            }
+          }
+
+          console.warn("[snapshot 1] gave up after 3 rounds");
+          window.entrySnapshotStarted = false;
+        } catch (err) {
+          window.entrySnapshotStarted = false;
+          throw err;
+        }
+      }
+
+      window.captureExamSnapshot = captureExamSnapshot;
+      window.takeEntrySnapshot = takeEntrySnapshot;
+
+      function scheduleExamSnapshots(examId, startTime, endTime) {
+        if (window.examSnapshotsSchedule) return;
+
+        const durationMs = endTime - startTime;
+        if (!(durationMs > 0)) return;
+
+        // 4 per hour over the WHOLE exam. #1 is taken on entry; #2..total are randomized.
+        const total = Math.max(
+          1,
+          Math.ceil((durationMs / 3600000) * SNAPSHOTS_PER_HOUR),
+        );
+        window.totalSnapshotsExpected = total;
+
+        // Same examId + student = same schedule after every reload.
+        const rand = mulberry32(hashSeed(`${examId}:${window.authUid}`));
+
+        const randomSlots = total - 1;
+        const timers = [];
+
+        if (randomSlots > 0) {
+          const windowSize = durationMs / randomSlots;
+          const margin = windowSize * 0.1;
+
+          for (let i = 0; i < randomSlots; i++) {
+            const at =
+              startTime + windowSize * i + margin + rand() * (windowSize - 2 * margin);
+            const delay = at - Date.now();
+            if (delay <= 0) continue; // already passed (reload or late join)
+            timers.push(setTimeout(() => captureExamSnapshot(i + 2), delay));
+          }
+        }
+
+        window.examSnapshotsSchedule = timers;
+        console.log(
+          `[snapshots] total ${total}, ${timers.length} still scheduled for this session`,
+        );
+      }
+
+      function cancelExamSnapshots() {
+        if (window.examSnapshotsSchedule) {
+          window.examSnapshotsSchedule.forEach((timer) => clearTimeout(timer));
+          window.examSnapshotsSchedule = null;
+        }
+      }
+
+      window.registerStrikeOnce = (function () {
+        let lastAway = 0;
+        const blocked = () =>
+          window.examFinished ||
+          window.hasSubmitted ||
+          window.submitting;
+        return async function registerStrikeOnce(
+          { allowGateStrike = false } = {},
+        ) {
+          const isBlocked = () =>
+            blocked() ||
+            (!window.allowStrikes &&
+              !(allowGateStrike && !window.examStarted));
+          if (isBlocked()) return;
+          const now = Date.now();
+          if (now - lastAway < 1200) return;
+          lastAway = now;
+
+          if (window.strikesLoadedPromise) await window.strikesLoadedPromise;
+          if (isBlocked()) return;
+
+          const examId = window.examData?.examId;
+          if (!examId) return;
+
+          window.renderStrikes((window.cheatingCount || 0) + 1, false);
+          const clipPromise = recordCheatClip(examId).catch((clipErr) =>
+            console.error("recordCheatClip failed:", clipErr),
+          );
+          try {
+            const data = await sendStrike(examId, crypto.randomUUID());
+            examStrikeLimit =
+              Number.isInteger(data.strikeLimit) &&
+              data.strikeLimit >= 1 &&
+              data.strikeLimit <= MAX_STRIKES
+                ? data.strikeLimit
+                : MAX_STRIKES;
+            window.renderStrikes(data.cheatingCount);
+          } catch (err) {
+            console.warn("Strike not accepted:", err.code || err.message);
+            await syncStrikesFromServer(examId);
+          }
+          await clipPromise;
+        };
+      })();
+
+
+      // window.markStoppedIfNeeded = function () {
+      //   try {
+      //     if (window.examFinished) return;
+      //     const examId = window.examData?.examId;
+      //     const studentId = window.examData?.studentId;
+      //     if (!examId || !studentId) return;
+
+      //     const resultRef = getStudentDocRef(examId)
+      //     safeSetDoc(resultRef, {
+      //       currentIndex: "stopped",
+      //       submittedAt: new Date()
+      //     }, { merge: true });
+      //   } catch (err) {
+      //     console.error("markIncomplete error:", err);
+      //   }
+      // };
+
+      window.saveAnswerToLaravel = async function (q, val, displayIndex) {
+        const examId = window.examData?.examId;
+        const studentId = window.examData?.studentId;
+        if (!examId || !studentId) return false;
+
+        let answerValue = val;
+        if (q.type?.toLowerCase() === "checkbox") {
+          // collect all checked boxes for this question
+          const inputs = document.querySelectorAll(
+            `input[name="${q.id}"]:checked`,
+          );
+          answerValue = Array.from(inputs).map((i) => i.value);
+        }
+
+        try {
+          await laravelRequest(
+            `/api/exams/${encodeURIComponent(examId)}/answers`,
+            {
+              method: "POST",
+              data: {
+              questionId: q.id,
+              question: q.questionText,
+              answer: answerValue,
+              displayIndex,
+              },
+            },
+          );
+          window.answers[q.id] = answerValue;
+          return true;
+        } catch (err) {
+          console.error("Laravel answer save failed:", err);
+          return false;
+        }
+      };
+
+      window.submitExam = async function submitExam(
+        forceIncomplete = false,
+        { silent = false } = {},
+      ) {
+        const confirmButton = document.getElementById("confirmYes");
+        const t0 = performance.now();
+        const lap = (label) =>
+          console.log(
+            `[submit] ${label}: ${Math.round(performance.now() - t0)}ms`,
+          );
+
+        try {
+          const examId = window.examData?.examId;
+
+          if (!examId) {
+            console.error("Missing examId");
+            if (!silent) alert("Submission error: Missing exam data.");
+            return false;
+          }
+
+          if (!window.examToken || !window.authUid) {
+            throw new Error(
+              "Your Laravel session has expired. Please sign in again.",
+            );
+          }
+
+          if (confirmButton) {
+            confirmButton.disabled = true;
+            confirmButton.textContent = "Submitting...";
+          }
+
+          // Silence background work before submitting the exam.
+          window.submitting = true;
+          window.allowStrikes = false;
+          window.disableGazeDetection = true;
+          window.stopRings?.();
+
+          // CRITICAL: Stop camera and MediaPipe immediately to free up resources
+          try {
+            if (window.camera?.stop) {
+              window.camera.stop();
+              console.log("[submit] camera stopped");
+            }
+          } catch (e) {
+            console.warn("[submit] camera stop failed:", e);
+          }
+
+          // Stop all video tracks
+          try {
+            const videoEl = document.getElementById("input_video");
+            if (videoEl?.srcObject) {
+              videoEl.srcObject.getTracks().forEach((t) => {
+                t.stop();
+                console.log("[submit] stopped track:", t.kind);
+              });
+              videoEl.srcObject = null;
+            }
+          } catch (e) {
+            console.warn("[submit] video track stop failed:", e);
+          }
+
+          // Stop capture streams
+          [window.cameraCaptureStream, window.cheatCaptureStream].forEach(
+            (stream, idx) => {
+              try {
+                if (stream?.getTracks) {
+                  stream.getTracks().forEach((t) => t.stop());
+                  console.log(`[submit] stopped capture stream ${idx}`);
+                }
+              } catch (e) {
+                console.warn(`[submit] capture stream ${idx} stop failed:`, e);
+              }
+            },
+          );
+          window.cameraCaptureStream = null;
+          window.cheatCaptureStream = null;
+
+          stopExamHeartbeat();
+          lap("proctoring paused, camera stopped");
+
+          const submitFn = httpsCallable(functions, "submitExam", {
+            timeout: 20000,
+          });
+          const RETRY = [
+            "functions/deadline-exceeded",
+            "functions/unavailable",
+            "functions/internal",
+          ];
+          let result = null;
+          let lastErr = null;
+          for (let attempt = 1; attempt <= 3 && !result; attempt++) {
+            try {
+              result = await submitFn({ examId, forceIncomplete });
+              lap(`callable ok (attempt ${attempt})`);
+            } catch (err) {
+              lastErr = err;
+              lap(
+                `callable attempt ${attempt} failed: ${err.code || err.message}`,
+              );
+              if (!RETRY.includes(err.code)) break;
+            }
+          }
+          if (!result) throw lastErr;
+
+          console.log("Exam submitted successfully:", result.data);
+          handleSuccessfulSubmission(examId, result.data);
+          return true;
+        } catch (err) {
+          console.error("submitExam error:", err);
+          window.submitting = false;
+          if (!window.examFinished) startExamHeartbeat();
+          if (!silent) {
+            window.allowStrikes = !!window.examStarted;
+            window.disableGazeDetection = false;
+            alert(`Submission failed: ${err.message}`);
+            if (confirmButton) {
+              confirmButton.disabled = false;
+              confirmButton.textContent = "Yes";
+              document.getElementById("confirmModal").style.display = "block";
+            }
+          }
+          return false;
+        }
+      };
+
+      function handleSuccessfulSubmission(examId, result) {
+        window.stopRings?.();
+        clearExamStorage();
+        cancelExamSnapshots(); // Cancel any pending snapshots
+
+        window.examFinished = true;
+        
+        window.questions = [];
+        window.answers = {};
+        window.examData = null;
+        window.cheatingCount = 0;
+        window.lastClippedCount = 0;
+        window.strikes = 0;
+
+        // Stop camera if running
+        try {
+          window.camera?.stop?.();
+        } catch (err) {
+          console.warn("Could not stop the exam camera:", err);
+        }
+        for (const stream of [
+          window.cameraCaptureStream,
+          window.cheatCaptureStream,
+        ]) {
+          try {
+            stream?.getTracks?.().forEach((track) => track.stop());
+          } catch (err) {
+            console.warn("Could not stop an exam capture stream:", err);
+          }
+        }
+        window.cameraCaptureStream = null;
+        window.cheatCaptureStream = null;
+        window.disposeExamTracking?.();
+
+        const message = {
+          action: "finishExam",
+          examId: examId,
+        };
+
+        if (teacherStopDetected) {
+          showStopModal("submitted");
+          document.getElementById("stopContinueBtn").onclick = () => {
+            window.sendToHost(message);
+          };
+          return;
+        }
+
+        // Notify parent window or redirect
+        console.log("Sending finishExam message to parent window");
+
+        // Send message immediately AND after a short delay to ensure Flutter receives it
+        if (window.parent && window.parent !== window) {
+          window.sendToHost(message);
+          console.log("First message sent");
+
+          // Send again after 100ms to ensure Flutter listener is ready
+          setTimeout(() => {
+            window.sendToHost(message);
+            console.log("Retry message sent");
+          }, 100);
+
+          // Send again after 500ms as final backup
+          setTimeout(() => {
+            window.sendToHost(message);
+            console.log("Final backup message sent");
+          }, 500);
+        } else {
+          console.error(" No parent window found");
+          clearExamStorage();
+
+          window.examFinished = true;
+          window.questions = [];
+          window.answers = {};
+          window.examData = null;
+          window.cheatingCount = 0;
+          window.lastClippedCount = 0;
+          window.strikes = 0;
+          window.sendToHost(message);
+        }
+      }
+
+      function resetSubmitButton() {
+        const submitBtn = document.getElementById("submitBtn");
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Submit Exam";
+        }
+      }
+
+      async function startCountdownFromLaravel(examId, data) {
+        if (window.__countdownTimer) return;
+        if (!data) {
+          console.error(" Exam not found for examId:", examId);
+          countdownEl.textContent = "Exam not found!";
+          return;
+        }
+        const toMillis = (value) => {
+          if (typeof value === "number") {
+            return Math.abs(value) < 100000000000 ? value * 1000 : value;
+          }
+          if (typeof value === "string") {
+            const parsed = Date.parse(value);
+            return Number.isFinite(parsed) ? parsed : null;
+          }
+          return null;
+        };
+        const endTime = toMillis(data.endTime);
+        const startTime = toMillis(data.startTime);
+
+        if (endTime === null || startTime === null || endTime <= startTime) {
+          console.error(" Missing start/end time in exam doc:", data);
+          countdownEl.textContent = "No schedule set";
+          return;
+        }
+
+        const now = Date.now();
+        const remainingMs = Math.max(endTime - now, 0);
+        
+        // Schedule snapshots with deterministic timing (same schedule on reload)
+        if (remainingMs > 60000) { // Only if more than 1 minute left
+          scheduleExamSnapshots(examId, startTime, endTime);
+        }
+
+        window.__countdownTimer = setInterval(() => {
+          const durationMs = endTime - startTime;
+          const elapsedMs = Date.now() - startTime;
+          const remainingMs = Math.max(durationMs - elapsedMs, 0);
+          if (remainingMs <= 0) {
+            clearInterval(window.__countdownTimer);
+            window.__countdownTimer = null;
+            countdownEl.textContent = "Time's up!";
+            window.examFinished = true; // prevent late strikes
+            window.allowStrikes = false; // prevent late strikes
+            cancelExamSnapshots(); // Cancel any pending snapshots
+            clearExamStorage();
+
+            void window.markExamIncompleteOnLaravel();
+            window.sendToHost({
+              action: "finishExam",
+              examId: examId,
+            });
+            return;
+          }
+          countdownEl.textContent =
+            "Time Left: " + formatRemaining(remainingMs);
+        }, 1000);
+      }
+
+      // Visibility change  log strike if not reload/shell
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          setTimeout(() => {
+            if (document.hidden && !window.skipIncompleteOnNextUnload) {
+              const gateStrike =
+                !window.examStarted && !!window.examData?.examId;
+              window.registerStrikeOnce({ allowGateStrike: gateStrike }).catch(
+                (err) => console.error("Visibility strike failed:", err),
+              );
+            }
+          }, 1200);
+        }
+      });
+      // //Detect window shrink on mobile + iframe + Flutter
+      // const MIN_WIDTH = 600;
+      // const MIN_HEIGHT = 450;
+
+      // new ResizeObserver(() => {
+      //   const vw = document.documentElement.clientWidth;
+      //   const vh = document.documentElement.clientHeight;
+
+      //   if ((vw < MIN_WIDTH || vh < MIN_HEIGHT) && !window.skipIncompleteOnNextUnload) {
+      //     window.registerStrikeOnce();
+      //   }
+      // }).observe(document.documentElement);
+
+      // //detect iframe/body being resized by Flutter shell
+      // new ResizeObserver(() => {
+      //   const rect = document.body.getBoundingClientRect();
+
+      //   if ((rect.width < MIN_WIDTH || rect.height < MIN_HEIGHT) && !window.skipIncompleteOnNextUnload) {
+      //     window.registerStrikeOnce();
+      //   }
+      // }).observe(document.body);
+      // window.addEventListener("beforeunload", () => {
+
+      //   sessionStorage.setItem("is_unloading", "true");
+
+      //   if (window.examStarted) {
+      //     sessionStorage.setItem("examStarted", "1");
+      //   }
+
+      //   if (window.isPageReload || window.skipIncompleteOnNextUnload) {
+      //     return;
+      //   }
+      //   localStorage.removeItem("cheatingCount");
+
+      //   window.markIncompleteIfNeeded();
+      // });
+      window.markExamIncompleteOnLaravel = async function () {
+        try {
+          const examId =
+            window.examData?.examId || sessionStorage.getItem("examId");
+          const uid = window.authUid || window.examData?.studentId;
+
+          console.log(
+            "Attempting to mark incomplete. examId:",
+            examId,
+            "uid:",
+            uid,
+          );
+
+          if (!examId || !uid) {
+            console.warn("Missing examId or uid, skipping markIncomplete");
+            return;
+          }
+
+          if (!window.examToken) {
+            console.warn("No Laravel access token available for markIncomplete");
+            return;
+          }
+
+          const result = await laravelRequest(
+            `/api/functions/markExamIncomplete`,
+            { method: "POST", data: { data: { examId, uid } }, keepalive: true },
+          );
+          console.log("Incomplete exam marked successfully", result);
+        } catch (err) {
+          console.error("Failed to mark incomplete:", err);
+        }
+      };
+      const EXAM_SESSION_KEYS = [
+        "examId",
+        "examStarted",
+        "is_unloading",
+        "gazeOnlineClicks",
+        "gazeBias",
+      ];
+      const EXAM_LOCAL_KEYS = [
+        "cheatingCount",
+        "cheatClipIndex",
+        PENDING_STILL_KEY,
+      ];
+
+      function clearExamStorage() {
+        EXAM_SESSION_KEYS.forEach((key) => sessionStorage.removeItem(key));
+        EXAM_LOCAL_KEYS.forEach((key) => localStorage.removeItem(key));
+      }
+      function resetExamRuntimeState() {
+        window.examStarted = false;
+        window.cheatingCount = 0;
+        window.lastClippedCount = 0;
+        window.strikes = 0;
+        window.examData = null;
+        window.answers = {};
+        window.questions = [];
+        window.hasSubmitted = false;
+        window.allowStrikes = false;
+      }
+
+      // Only bookkeeping in unload. The real shutdown authority is the heartbeat + scheduled cleanup.
+      window.addEventListener("beforeunload", () => {
+        if (window.examStarted) {
+          sessionStorage.setItem("examStarted", "1");
+        }
+      });
+
+      let currentQuestionIndex = 0;
+      let submitWarmed = false;
+
+      function warmUpSubmit() {
+        if (submitWarmed) return;
+        submitWarmed = true;
+        httpsCallable(functions, "submitExam", { timeout: 15000 })({}).catch(
+          () => {},
+        );
+      }
+
+      function isQuestionAnswered(q) {
+        const type = q.type?.toLowerCase();
+
+        //Multiple Choice / True-False
+        if (type === "multiple-choice" || type === "true-false") {
+          const el = document.querySelector(`input[name="${q.id}"]:checked`);
+          if (!el) return null;
+          return el.value;
+        }
+
+        //Matching / Dropdown
+        if (type === "matching" || type === "dropdown") {
+          const sel = document.querySelector(`select[name="${q.id}"]`);
+          if (!sel || sel.value.trim() === "") return null;
+          return sel.value;
+        }
+
+        //Multiple answers
+        if (type === "checkbox") {
+          const inputs = document.querySelectorAll(
+            `input[name="${q.id}"]:checked`,
+          );
+          const values = Array.from(inputs).map((i) => i.value);
+          return values.length > 0 ? values : null;
+        }
+
+        return null;
+      }
+
+      function getSelectedAnswer(q) {
+        return isQuestionAnswered(q);
+      }
+
+      window.handleAnswerChange = async function (index) {
+        const q = window.questions[index];
+        if (!q) return;
+
+        const val = getSelectedAnswer(q);
+        const btn = document.getElementById("nextQuestion");
+        if (btn) btn.disabled = !val;
+
+        if (!val) return;
+
+        await window.saveAnswerToLaravel(q, val, index);
+      };
+      function showQuestion(index) {
+        const q = window.questions?.[index];
+        if (!q) return;
+
+        try {
+          document.getElementById("examContent").innerHTML =
+            generateQuestionHtml(
+              q,
+              index,
+              window.answers,
+              window.matchingPool || [],
+            );
+        } catch (err) {
+          console.error("generateQuestionHtml failed:", err);
+          document.getElementById("examContent").innerHTML = `
+      <h2>Question ${index + 1}</h2>
+      <div class="question"><p>${q.questionText ?? "No text"}</p></div>
+    `;
+        }
+
+        const btn = document.getElementById("nextQuestion");
+        if (!btn) return;
+        btn.disabled = !isQuestionAnswered(q);
+
+        // Listen to changes (ensure button state)
+        const inputs = document.querySelectorAll(
+          `input[name="${q.id}"], select[name="${q.id}"]`,
+        );
+        inputs.forEach((inp) => {
+          inp.addEventListener("change", () => {
+            btn.disabled = !isQuestionAnswered(q);
+          });
+        });
+
+        renderNextOrSubmitButton();
+        window.fitExamContent?.(true);
+      }
+      window.refreshExamQuestion = () => showQuestion(currentQuestionIndex);
+      function renderNextOrSubmitButton() {
+        const btn = document.getElementById("nextQuestion");
+        if (!btn) return;
+        const q = window.questions[currentQuestionIndex];
+
+        // Warm up the submit function on the second-to-last question
+        if (currentQuestionIndex >= window.questions.length - 2) warmUpSubmit();
+
+        btn.disabled = false;
+
+        if (currentQuestionIndex < window.questions.length - 1) {
+          btn.textContent = "Next";
+          btn.onclick = async () => {
+            if (!isQuestionAnswered(q)) {
+              document.getElementById("answermodelneeded").style.display =
+                "block";
+              return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = "Saving...";
+
+            const val = getSelectedAnswer(q);
+            const saved = await window.saveAnswerToLaravel(
+              q,
+              val,
+              currentQuestionIndex,
+            );
+            if (!saved) {
+              alert("Saving failed. Check your internet and try again.");
+              btn.disabled = false;
+              btn.textContent = "Next";
+              return;
+            }
+
+            pendingQuestionIndex = currentQuestionIndex + 1;
+            await window.reloadExamQuestions();
+          };
+        }
+        // Submit button (last question)
+        else {
+          btn.textContent = "Submit";
+          btn.onclick = async () => {
+            if (!isQuestionAnswered(q)) {
+              document.getElementById("answermodelneeded").style.display =
+                "block";
+              return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = "Saving...";
+
+            const val = getSelectedAnswer(q);
+            const saved = await window.saveAnswerToLaravel(
+              q,
+              val,
+              currentQuestionIndex,
+            );
+            if (!saved) {
+              alert("Saving failed. Check your internet.");
+              btn.disabled = false;
+              btn.textContent = "Submit";
+              return;
+            }
+
+            // Show custom modal instead of confirm()
+            document.getElementById("confirmModal").style.display = "block";
+
+            // Handle Yes/No clicks
+            document.getElementById("confirmYes").onclick = () => {
+              document.getElementById("confirmModal").style.display = "none";
+              window.disableGazeDetection = true;
+              window.submitExam();
+            };
+
+            document.getElementById("confirmNo").onclick = () => {
+              document.getElementById("confirmModal").style.display = "none";
+              btn.disabled = false;
+              btn.textContent = "Submit";
+            };
+          };
+        }
+      }
+
+      function showQuestionLoading() {
+        const btn = document.getElementById("nextQuestion");
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Loading…";
+        }
+      }
+
+      async function fetchExamQuestion(examId, index) {
+        showQuestionLoading();
+        const getQuestion = httpsCallable(functions, "getExamQuestion", {
+          timeout: 30000,
+        });
+        const { data } = await getQuestion({ examId, index });
+        if (
+          !data?.question ||
+          data.index !== index ||
+          !Number.isInteger(data.totalQuestions) ||
+          data.totalQuestions <= index
+        ) {
+          throw new Error("The server returned an invalid question response.");
+        }
+
+        if (
+          !Array.isArray(window.questions) ||
+          window.questions.length !== data.totalQuestions
+        ) {
+          window.questions = new Array(data.totalQuestions);
+        }
+        window.questions[index] = data.question;
+        window.answers = window.answers || {};
+        if (data.savedAnswer !== null && data.savedAnswer !== undefined) {
+          window.answers[data.question.id] = data.savedAnswer;
+        }
+        window.matchingPool = Array.isArray(data.matchingPool)
+          ? data.matchingPool
+          : [];
+        return data.question;
+      }
+
+      async function loadExamQuestions(examId) {
+        if (!examId) {
+          throw new Error("loadExamQuestions called with null examId");
+        }
+
+        const state = await getStudentExamState(examId);
+        const attempt = state.attempt || {};
+        if (!Object.keys(attempt).length) {
+          throw new Error("The exam progress record is missing.");
+        }
+        const savedIndex = attempt.currentIndex;
+        if (savedIndex === "stopped") {
+          beginTeacherStopHandling();
+          return false;
+        }
+        currentQuestionIndex =
+          savedIndex === undefined ? 0 : Number(savedIndex);
+        if (!Number.isInteger(currentQuestionIndex) || currentQuestionIndex < 0) {
+          throw new Error("The saved exam position is invalid.");
+        }
+
+        await fetchExamQuestion(examId, currentQuestionIndex);
+        showQuestion(currentQuestionIndex);
+        renderNextOrSubmitButton();
+        return true;
+      }
+
+      function showQuestionsError() {
+        const content = document.getElementById("examContent");
+        if (!content) return;
+        content.innerHTML = `
+          <h2>Couldn't load the questions</h2>
+          <div class="question">
+            <p>The questions couldn't be loaded right now. Your saved answers are not affected.</p>
+            <button class="btn btn-try-again" type="button"
+              data-reload-questions>
+              Try again
+            </button>
+          </div>`;
+      }
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let questionsLoading = false;
+      let pendingQuestionIndex = null;
+
+      window.reloadExamQuestions = async function ({ manual = false } = {}) {
+        const examId = window.examData?.examId;
+        if (
+          !examId ||
+          questionsLoading ||
+          window.submitting ||
+          window.examFinished
+        ) {
+          return false;
+        }
+
+        if (manual && !window.examReady) {
+          void restoreOrStartExam();
+          return true;
+        }
+
+        if (
+          pendingQuestionIndex === null &&
+          window.questions?.[currentQuestionIndex]
+        ) {
+          if (manual) {
+            try {
+              showQuestion(currentQuestionIndex);
+              renderNextOrSubmitButton();
+            } catch (err) {
+              console.error("Could not redraw the current question:", err);
+              showQuestionsError();
+              return false;
+            }
+          }
+          return true;
+        }
+
+        questionsLoading = true;
+        try {
+          for (let attempt = 1; attempt <= 4; attempt++) {
+            try {
+              if (pendingQuestionIndex !== null) {
+                const nextIndex = pendingQuestionIndex;
+                await fetchExamQuestion(examId, nextIndex);
+                await laravelRequest(
+                  `/api/exams/${encodeURIComponent(examId)}/advance`,
+                  { method: "POST", data: { index: nextIndex } },
+                );
+                currentQuestionIndex = nextIndex;
+                pendingQuestionIndex = null;
+                showQuestion(currentQuestionIndex);
+                renderNextOrSubmitButton();
+                return true;
+              }
+
+              return await loadExamQuestions(examId);
+            } catch (err) {
+              console.error(`Question load attempt ${attempt} failed:`, err);
+              if (attempt === 4) {
+                showQuestionsError();
+                return false;
+              }
+            }
+            if (attempt < 4) {
+              const backoff = Math.min(1000 * 2 ** attempt, 8000);
+              await sleep(backoff + Math.random() * 1000);
+            }
+          }
+          return false;
+        } finally {
+          questionsLoading = false;
+        }
+      };
+      window.strikesLoadedPromise = null;
+
+      async function loadExistingStrikes() {
+        const examId = window.examData?.examId;
+        if (!examId || !window.authUid) return;
+
+        if (!(await syncStrikesFromServer(examId))) {
+          try {
+            const state = await getStudentExamState(examId);
+            const remote = Number(state.attempt?.cheatingCount ?? 0);
+            window.renderStrikes(Number.isFinite(remote) ? remote : 0);
+          } catch (err) {
+            console.warn("Strike fallback read failed:", err);
+          }
+        }
+
+        window.lastClippedCount = window.cheatingCount;
+      }
+      // Handle the OK button in the answer required modal
+      document.getElementById("answerOkBtn").onclick = function () {
+        document.getElementById("answermodelneeded").style.display = "none";
+      };
+    </script>
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --navy: #0f2b45;
+        --card: #0f3b61;
+        --accent: #1e90ff;
+        --bg: #0b1220;
+        --ok: #2ecc71;
+        --warn: #ff6b6b;
+        --muted: #b7c7d6;
+      }
+
+      .modal {
+        display: none;
+        position: fixed;
+        z-index: 9999;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0, 0, 0, 0.6);
+      }
+
+      .modal-content {
+        background: var(--card);
+        padding: 20px;
+        margin: 15% auto;
+        width: 320px;
+        text-align: center;
+        border-radius: 10px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+      }
+
+      #stopModal,
+      #strikeLimitModal {
+        z-index: 10000;
+      }
+
+      #screenShareModal .modal-content {
+        width: min(420px, 92vw);
+        margin: 20vh auto;
+      }
+
+      .stop-card {
+        margin: 12vh auto;
+        width: min(420px, 92vw);
+        padding: 28px 24px;
+        border: 1px solid rgba(255, 107, 107, 0.35);
+        border-top: 4px solid var(--warn);
+      }
+
+      .stop-icon {
+        width: 52px;
+        height: 52px;
+        margin: 0 auto 14px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 107, 107, 0.12);
+        border: 1px solid rgba(255, 107, 107, 0.3);
+        color: var(--warn);
+        font-size: 18px;
+      }
+
+      .stop-card h3 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        color: #f3fbff;
+      }
+
+      .stop-card p {
+        margin: 0 0 18px;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.5;
+      }
+
+      .stop-status {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        justify-content: center;
+        font-size: 14px;
+        color: #e6f0f8;
+      }
+
+      .stop-status .spinner {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.2);
+        border-top-color: var(--accent);
+        animation: stop-spin 0.8s linear infinite;
+      }
+
+      @keyframes stop-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scrollbar-color: #182744 rgba(0, 0, 0, 0.12);
+        scrollbar-width: thin;
+      }
+
+      *::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      *::-webkit-scrollbar-track {
+        background: rgba(0, 0, 0, 0.12);
+      }
+
+      *::-webkit-scrollbar-thumb {
+        background: #182744;
+        border-radius: 8px;
+      }
+
+      *::-webkit-scrollbar-thumb:hover {
+        background: #1e90ff;
+      }
+
+      body {
+        margin: 0;
+        font-family:
+          Inter,
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          Roboto,
+          "Helvetica Neue",
+          Arial;
+        background: linear-gradient(180deg, #061225 0%, #071728 100%);
+        color: #e6f0f8;
+        -webkit-font-smoothing: antialiased;
+        position: relative;
+        min-height: 100vh;
+      }
+
+      html {
+        overscroll-behavior-y: contain;
+      }
+
+      #ptrIndicator {
+        position: fixed;
+        top: 0;
+        left: 50%;
+        z-index: 10001;
+        width: 38px;
+        height: 38px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        background: #fff;
+        border: 1px solid #dfe2df;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+        transform: translate(-50%, -50px);
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .ptr-spinner {
+        width: 18px;
+        height: 18px;
+        border: 2px solid #d2eadc;
+        border-top-color: #087b4f;
+        border-radius: 50%;
+      }
+
+      #ptrIndicator.error .ptr-spinner {
+        width: auto;
+        height: auto;
+        border: 0;
+        color: #bd2942;
+        font-size: 22px;
+        font-weight: 800;
+      }
+
+      #ptrIndicator.error .ptr-spinner::after {
+        content: "!";
+      }
+
+      #ptrIndicator.loading .ptr-spinner {
+        animation: ptr-spin 0.8s linear infinite;
+      }
+
+      @keyframes ptr-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .topbar {
+        height: 64px;
+        background: var(--navy);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 20px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+      }
+
+      .topbar .brand {
+        font-weight: 700;
+        letter-spacing: 0.6px;
+      }
+
+      .topbar .timer {
+        position: absolute;
+        left: 40%;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .wrap {
+        max-width: 1100px;
+        margin: 28px auto;
+        display: grid;
+        grid-template-columns: 1fr 420px;
+        gap: 20px;
+        padding: 0 16px;
+      }
+
+      .card {
+        background: #0b2a44;
+        border-radius: 10px;
+        padding: 20px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+        position: relative;
+        overflow: visible;
+      }
+
+      #examGate,
+      #examCard {
+        min-height: 500px;
+      }
+
+      .card h2 {
+        margin: 0 0 14px;
+        font-size: 18px;
+        color: #f3fbff;
+      }
+
+      .question {
+        background: #071a2b;
+        border-radius: 8px;
+        padding: 14px;
+        color: #dbeefc;
+        margin-bottom: 18px;
+      }
+
+      .options label {
+        display: block;
+        padding: 8px 12px;
+        margin: 8px 0;
+        border-radius: 6px;
+        cursor: pointer;
+        background: transparent;
+        border: 1px solid rgba(255, 255, 255, 0.03);
+      }
+
+      .options input {
+        margin-right: 10px;
+      }
+
+      .btn {
+        background: var(--accent);
+        color: #06203a;
+        border: none;
+        padding: 10px 18px;
+        border-radius: 8px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: 0 6px 18px rgba(30, 144, 255, 0.16);
+      }
+
+      select {
+        width: 100%;
+        padding: 10px 12px;
+        background: #071a2b;
+        color: #e6f0f8;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 6px;
+        font-size: 15px;
+        margin-top: 8px;
+        margin-bottom: 8px;
+        appearance: none;
+        cursor: pointer;
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+        transition:
+          border-color 0.2s,
+          background-color 0.2s;
+      }
+
+      select:focus {
+        outline: none;
+        border-color: #1e90ff;
+        background: #0b2a44;
+      }
+
+      /* Dropdown options */
+      select option {
+        background: #071a2b;
+        color: #e6f0f8;
+      }
+
+      .card::after {
+        content: "";
+        position: absolute;
+        inset: 6px;
+        border: 3px solid rgba(255, 255, 255, 0.05);
+        border-radius: 8px;
+        pointer-events: none;
+        transition:
+          border-color 0.18s,
+          box-shadow 0.18s;
+      }
+
+      .card.alert::after {
+        border-color: var(--warn);
+        box-shadow: 0 0 30px rgba(255, 107, 107, 0.12);
+      }
+
+      .camera-panel {
+        background: #071a2b;
+        border-radius: 10px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        align-items: stretch;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      }
+
+      .cam-viewport {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 4/5;
+        background: #000;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+
+      video#input_video {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        transform: scaleX(-1);
+      }
+
+      canvas#overlay {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        transform: scaleX(-1);
+      }
+
+      .status-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-top: 6px;
+      }
+
+      .face-status {
+        padding: 8px 12px;
+        border-radius: 8px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        background: rgba(0, 0, 0, 0.15);
+        color: var(--muted);
+      }
+
+      .face-status.ok {
+        background: rgba(46, 204, 113, 0.12);
+        color: var(--ok);
+        border: 1px solid rgba(46, 204, 113, 0.18);
+      }
+
+      .face-status.bad {
+        background: rgba(255, 107, 107, 0.08);
+        color: var(--warn);
+        border: 1px solid rgba(255, 107, 107, 0.12);
+      }
+
+      .recording {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .verified-line {
+        font-weight: 600;
+        font-size: 15px;
+      }
+
+      .gaze-bubble {
+        position: fixed;
+        width: 56px; /* JS sets the live size */
+        height: 56px;
+        border-radius: 50%;
+        background: rgba(30, 144, 255, 0.16);
+        border: 2px solid rgba(30, 144, 255, 0.55);
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+        z-index: 9999;
+        transition:
+          background 0.12s,
+          border-color 0.12s;
+      }
+      /* small solid dot = the actual estimate, the big circle = how sure the model is */
+      .gaze-bubble::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 8px;
+        height: 8px;
+        margin: -4px 0 0 -4px;
+        border-radius: 50%;
+        background: rgba(30, 144, 255, 0.9);
+      }
+
+      .gaze-bubble.alert {
+        background: rgba(255, 107, 107, 0.16);
+        border-color: rgba(255, 107, 107, 0.65);
+      }
+      .gaze-bubble.alert::after {
+        background: rgba(255, 107, 107, 0.9);
+      }
+
+      .strike-indicator {
+        position: absolute;
+        right: 14px;
+        top: 14px;
+        font-size: 13px;
+        color: var(--muted);
+        background: rgba(0, 0, 0, 0.12);
+        padding: 6px 8px;
+        border-radius: 8px;
+      }
+
+      @media (max-width: 900px) {
+        .wrap {
+          grid-template-columns: 1fr;
+        }
+
+        .camera-panel {
+          order: 2;
+        }
+
+        #examContent {
+          min-height: 380px;
+        }
+      }
+
+      /* ================================================================
+         FOTS EXAM UI REDESIGN
+         Presentation only: all existing exam scripts and IDs are retained.
+         ================================================================ */
+      :root {
+        --navy: #111217;
+        --card: #ffffff;
+        --accent: #087b4f;
+        --bg: #f7f8f6;
+        --ok: #12815b;
+        --warn: #bd2942;
+        --muted: #7e8287;
+      }
+
+      html {
+        color-scheme: light;
+        scroll-behavior: smooth;
+      }
+      body {
+        min-height: 100vh;
+        margin: 0;
+        color: #17181d;
+        background-color: #f7f8f6;
+        background-image: radial-gradient(#11121712 0.55px, transparent 0.55px);
+        background-size: 6px 6px;
+        font-family: Inter, Arial, sans-serif;
+        letter-spacing: -0.012em;
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid #087b4f;
+        outline-offset: 3px;
+      }
+
+      .topbar {
+        min-height: 78px;
+        height: auto;
+        position: relative;
+        z-index: 5;
+        padding: 14px clamp(18px, 4vw, 54px);
+        background: #111217;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 22px;
+        box-shadow: 0 8px 25px rgba(17, 18, 23, 0.12);
+      }
+      .topbar .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font:
+          700 21px/1 "Space Grotesk",
+          Inter,
+          sans-serif;
+        letter-spacing: -0.7px;
+      }
+      .brand-mark {
+        width: 42px;
+        height: 42px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 42px;
+        border-radius: 9px;
+        background: #087b4f;
+        color: #fff;
+        font:
+          700 23px/1 "Space Grotesk",
+          sans-serif;
+        letter-spacing: -1px;
+      }
+      .brand-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .brand-copy strong {
+        font:
+          700 21px/1 "Space Grotesk",
+          sans-serif;
+      }
+      .brand-copy small {
+        color: #a7a9b1;
+        font:
+          500 8px/1.4 "DM Mono",
+          monospace;
+        letter-spacing: 1.1px;
+      }
+      .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+      }
+      .topbar-session {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #d1d2d6;
+        font:
+          500 9px/1.4 "DM Mono",
+          monospace;
+        letter-spacing: 0.6px;
+        text-transform: uppercase;
+      }
+      .topbar-session .status-dot,
+      .live-dot {
+        width: 7px;
+        height: 7px;
+        flex: 0 0 7px;
+        border-radius: 50%;
+        background: #58d49b;
+        box-shadow: 0 0 0 4px rgba(88, 212, 155, 0.12);
+      }
+      .timer-box {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        align-items: flex-end;
+        min-width: 145px;
+        padding: 9px 12px;
+        background: #202127;
+        border: 1px solid #363840;
+        border-radius: 7px;
+      }
+      .timer-caption {
+        color: #9699a2;
+        font:
+          500 8px/1.2 "DM Mono",
+          monospace;
+        letter-spacing: 0.9px;
+      }
+      .topbar .timer {
+        position: static;
+        left: auto;
+        color: #a5e9c5;
+        font:
+          700 12px/1.2 "DM Mono",
+          monospace;
+        white-space: nowrap;
+      }
+
+      .wrap {
+        width: min(1480px, 100%);
+        max-width: 1480px;
+        margin: 0 auto;
+        padding: 30px clamp(16px, 3vw, 38px) 46px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 345px;
+        gap: 20px;
+        align-items: start;
+      }
+      .exam-main {
+        min-width: 0;
+      }
+      .page-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 18px;
+        margin: 0 0 18px;
+      }
+      .eyebrow {
+        margin-bottom: 8px;
+        color: #087b4f;
+        font:
+          500 9px/1.4 "DM Mono",
+          monospace;
+        letter-spacing: 1.15px;
+        text-transform: uppercase;
+      }
+      .page-heading h1 {
+        margin: 0;
+        color: #15161b;
+        font:
+          700 clamp(27px, 3vw, 34px)/1.05 "Space Grotesk",
+          Inter,
+          sans-serif;
+        letter-spacing: -1.2px;
+      }
+      .page-heading p {
+        margin: 9px 0 0;
+        max-width: 610px;
+        color: #777b81;
+        font-size: 12px;
+        line-height: 1.65;
+      }
+      .secure-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
+        padding: 9px 11px;
+        border: 1px solid #d2eadc;
+        background: #eaf6ef;
+        color: #087b4f;
+        border-radius: 5px;
+        font:
+          500 9px/1.3 "DM Mono",
+          monospace;
+        text-transform: uppercase;
+        letter-spacing: 0.35px;
+      }
+      .secure-pill .secure-dot {
+        height: 6px;
+        width: 6px;
+        border-radius: 50%;
+        background: #087b4f;
+      }
+
+      .exam-zone {
+        position: relative;
+        min-width: 0;
+        overflow: hidden;
+        background: #fff;
+        border: 1px solid #dfe2df;
+        border-radius: 10px;
+        box-shadow: 0 9px 28px rgba(28, 33, 29, 0.035);
+        color: #17181d;
+      }
+      .exam-zone::before {
+        content: "SECURE SESSION";
+        position: absolute;
+        z-index: 2;
+        top: 11px;
+        right: 13px;
+        padding: 5px 7px;
+        border: 1px solid #c8e7d5;
+        border-radius: 3px;
+        background: #e1f2e8;
+        color: #087b4f;
+        font:
+          500 8px/1.2 "DM Mono",
+          monospace;
+        letter-spacing: 0.5px;
+      }
+      .exam-hero {
+        min-height: 112px;
+        padding: 27px 30px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 20px;
+        position: relative;
+        overflow: hidden;
+        background: #111217;
+        color: #fff;
+      }
+      .exam-hero::after {
+        content: "";
+        position: absolute;
+        width: 210px;
+        height: 210px;
+        right: 3%;
+        top: -125px;
+        border: 1px solid rgba(116, 230, 172, 0.28);
+        border-radius: 50%;
+        pointer-events: none;
+      }
+      .hero-overline {
+        display: block;
+        color: #74d7a0;
+        margin-bottom: 8px;
+        font:
+          500 8px/1.4 "DM Mono",
+          monospace;
+        letter-spacing: 1.25px;
+      }
+      .exam-hero h2 {
+        position: relative;
+        z-index: 1;
+        margin: 0;
+        color: #fff;
+        font:
+          700 27px/1.08 "Space Grotesk",
+          sans-serif;
+        letter-spacing: -0.9px;
+      }
+      .exam-hero p {
+        position: relative;
+        z-index: 1;
+        margin: 8px 0 0;
+        color: #adb0ba;
+        font-size: 11px;
+        line-height: 1.5;
+      }
+      .hero-status {
+        position: relative;
+        z-index: 1;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+        padding: 8px 10px;
+        background: #25262d;
+        border: 1px solid #42444c;
+        border-radius: 4px;
+        color: #e0e1e5;
+        font:
+          500 9px/1.4 "DM Mono",
+          monospace;
+      }
+      .hero-status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #58d49b;
+      }
+      .exam-panel-body {
+        padding: 22px;
+      }
+      #examGate,
+      #examCard {
+        min-height: 0;
+        margin: 0;
+        width: auto;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: #fff;
+        color: #17181d;
+        box-shadow: none;
+        overflow: visible;
+      }
+      #examCard {
+        box-sizing: border-box;
+        padding: clamp(16px, 2.4vw, 28px);
+        border: 1px solid #dfe3df;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 6px 20px rgba(20, 24, 21, 0.06);
+      }
+      #examContentGate {
+        padding: 26px 12px 30px;
+        text-align: center;
+      }
+      #examContentGate h2 {
+        margin: 0 0 10px !important;
+        color: #15161b !important;
+        font:
+          700 24px/1.15 "Space Grotesk",
+          sans-serif;
+        letter-spacing: -0.6px;
+      }
+      #examContentGate p {
+        margin: 0 auto 18px;
+        max-width: 440px;
+        color: #777b81;
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      #examContentGate .record-icon--gate {
+        width: 64px;
+        height: 64px;
+        flex-basis: 64px;
+        border-width: 3px;
+        color: #c5334e;
+        background: #fff1f3;
+        box-shadow: 0 8px 25px rgba(197, 51, 78, 0.12);
+      }
+      #examContentGate .record-icon--gate::before {
+        width: 24px;
+        height: 24px;
+      }
+      #examContent {
+        min-height: 0;
+        color: #17181d;
+      }
+      #examContent > h2 {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin: 0 0 14px;
+        color: #17181d;
+        font:
+          700 15px/1.35 "Space Grotesk",
+          sans-serif;
+        letter-spacing: -0.2px;
+      }
+      #examContent > h2::before {
+        content: "";
+        display: inline-block;
+        width: 4px;
+        height: 19px;
+        border-radius: 2px;
+        background: #087b4f;
+      }
+      #examContent .question {
+        margin: 0;
+        padding: 20px;
+        background: #f7f8f6;
+        border: 1px solid #e5e8e4;
+        border-radius: 7px;
+        color: #17181d;
+      }
+      #examContent .question > p {
+        margin: 0 0 18px;
+        color: #17181d;
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 1.65;
+        overflow-wrap: anywhere;
+      }
+      #examContent .options {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 9px;
+      }
+      #examContent .options label {
+        display: flex;
+        align-items: flex-start;
+        gap: 11px;
+        margin: 0;
+        padding: 13px 14px;
+        min-width: 0;
+        border: 1px solid #dfe3df;
+        border-radius: 6px;
+        background: #fff;
+        color: #363940;
+        font-size: 12px;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease,
+          color 0.15s ease;
+      }
+      #examContent .options label:hover {
+        border-color: #abd9c0;
+        background: #f0f8f3;
+      }
+      #examContent .options label:has(input:checked) {
+        border-color: #087b4f;
+        background: #e8f6ed;
+        color: #075536;
+        box-shadow: inset 0 0 0 1px rgba(8, 123, 79, 0.06);
+      }
+      #examContent .options input {
+        width: 16px;
+        height: 16px;
+        flex: 0 0 16px;
+        margin: 2px 0 0;
+        accent-color: #087b4f;
+        cursor: pointer;
+      }
+      #examContent select {
+        width: 100%;
+        min-height: 46px;
+        margin: 4px 0 0;
+        padding: 10px 13px;
+        background: #fff;
+        color: #30333a;
+        border: 1px solid #dfe3df;
+        border-radius: 6px;
+        box-shadow: none;
+        font-size: 13px;
+      }
+      #examContent select:focus {
+        border-color: #087b4f;
+        outline: 2px solid #d2eadc;
+      }
+
+      .exam-footer {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 16px;
+        margin-top: 20px;
+        padding-top: 17px;
+        border-top: 1px solid #e6e9e6;
+      }
+
+      .btn-ghost {
+        min-height: 44px;
+        padding: 0 14px;
+        border: 1px solid #dfe3df;
+        border-radius: 6px;
+        background: #fff;
+        color: #555961;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        border-color: #087b4f;
+        color: #087b4f;
+      }
+
+      .btn-ghost:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .btn-try-again {
+        margin-top: 8px;
+      }
+      .footer-note {
+        margin: 7px 0 0;
+        max-width: 420px;
+        color: #85898d;
+        font-size: 10px;
+        line-height: 1.55;
+      }
+      .btn {
+        min-height: 44px;
+        padding: 0 19px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        border: 1px solid #087b4f;
+        border-radius: 6px;
+        background: #087b4f;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 700;
+        box-shadow: none;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease,
+          transform 0.15s ease;
+      }
+      .btn:hover:not(:disabled) {
+        background: #066b44;
+        border-color: #066b44;
+        transform: translateY(-1px);
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        transform: none;
+      }
+
+      .camera-panel {
+        min-width: 0;
+        display: grid;
+        align-items: start;
+        gap: 15px;
+        padding: 0;
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+      }
+      .side-card {
+        overflow: hidden;
+        min-width: 0;
+        background: #fff;
+        border: 1px solid #dfe2df;
+        border-radius: 9px;
+        color: #17181d;
+        box-shadow: 0 8px 25px rgba(28, 33, 29, 0.03);
+      }
+      .side-card-title {
+        min-height: 58px;
+        padding: 14px 16px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid #e5e7e5;
+        color: #181a1e;
+        font:
+          700 13px/1.4 "Space Grotesk",
+          sans-serif;
+      }
+      .side-card-title h3 {
+        margin: 0;
+        font: inherit;
+      }
+      .side-card-title p {
+        margin: 4px 0 0;
+        color: #8a8d92;
+        font:
+          400 9px/1.4 Inter,
+          sans-serif;
+      }
+      .live-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border: 1px solid #d2eadc;
+        background: #eaf6ef;
+        color: #087b4f;
+        padding: 6px 8px;
+        border-radius: 4px;
+        font:
+          500 8px/1.2 "DM Mono",
+          monospace;
+      }
+      .live-pill .live-dot {
+        width: 6px;
+        height: 6px;
+        flex-basis: 6px;
+        box-shadow: none;
+      }
+      .cam-viewport {
+        position: relative;
+        width: auto;
+        aspect-ratio: 4 / 3;
+        margin: 14px;
+        background: #08090c;
+        border: 1px solid #282a30;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      video#input_video,
+      canvas#overlay {
+        width: 100%;
+        height: 100%;
+      }
+      .camera-corner {
+        position: absolute;
+        left: 9px;
+        bottom: 9px;
+        padding: 6px 8px;
+        border: 1px solid #66c192;
+        border-radius: 3px;
+        background: rgba(17, 18, 23, 0.9);
+        color: #dff2e7;
+        font:
+          500 8px/1.35 "DM Mono",
+          monospace;
+        letter-spacing: 0.2px;
+      }
+      .status-row {
+        display: flex;
+        align-items: stretch;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 0 14px 14px;
+        margin: 0;
+      }
+      .face-status {
+        flex: 1 1 190px;
+        min-width: 0;
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        padding: 11px;
+        border: 1px solid #e2e5e2;
+        border-radius: 6px;
+        background: #f7f8f6;
+        color: #3d4147;
+      }
+      .face-status.ok {
+        background: #eaf6ef;
+        border-color: #cfe8d9;
+      }
+      .face-status.bad {
+        background: #fff5f5;
+        border-color: #f1d8dc;
+      }
+      #faceIcon {
+        font-size: 15px;
+        line-height: 1.2;
+      }
+      .verified-line {
+        color: #25272d;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.45;
+      }
+      .status-description {
+        margin-top: 4px;
+        color: #81858b;
+        font-size: 9px;
+        line-height: 1.5;
+      }
+      .recording-wrap {
+        display: flex;
+        align-items: flex-start;
+      }
+      .recording {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        padding: 7px 8px;
+        border: 1px solid #e7bfc8;
+        border-radius: 4px;
+        background: #fff1f3;
+        color: #c5334e;
+        font:
+          500 8px/1.35 "DM Mono",
+          monospace;
+      }
+      .record-icon {
+        display: inline-grid;
+        place-items: center;
+        width: 10px;
+        height: 10px;
+        flex: 0 0 10px;
+        border-radius: 50%;
+        border: 1px solid currentColor;
+      }
+      .record-icon::before {
+        content: "";
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .monitor-list {
+        padding: 4px 16px 13px;
+      }
+      .monitor-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 11px;
+        padding: 13px 0;
+        border-bottom: 1px solid #e9ebe9;
+      }
+      .monitor-item:last-child {
+        border-bottom: 0;
+      }
+      .monitor-index {
+        display: grid;
+        place-items: center;
+        flex: 0 0 25px;
+        height: 25px;
+        border-radius: 5px;
+        background: #e8f6ed;
+        color: #087b4f;
+        font:
+          500 9px/1 "DM Mono",
+          monospace;
+      }
+      .monitor-item strong {
+        display: block;
+        color: #22242a;
+        font-size: 10px;
+        line-height: 1.45;
+      }
+      .monitor-item p {
+        margin: 3px 0 0;
+        color: #82868b;
+        font-size: 9px;
+        line-height: 1.55;
+      }
+
+      /* Dialogs keep their original IDs and behavior, restyled to match the new theme. */
+      .modal {
+        background: rgba(9, 11, 18, 0.65);
+        backdrop-filter: blur(4px);
+      }
+      .modal-content {
+        width: min(410px, calc(100vw - 32px));
+        margin: 14vh auto;
+        padding: 25px;
+        background: #fff;
+        color: #17181d;
+        border: 1px solid #dfe2df;
+        border-radius: 10px;
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.22);
+      }
+      .modal-content p {
+        color: #555961;
+        font-size: 13px;
+        line-height: 1.65;
+      }
+      .modal-content hr {
+        border-color: #e4e7e4 !important;
+      }
+      .stop-card h3 {
+        color: #17181d;
+        font:
+          700 24px "Space Grotesk",
+          sans-serif;
+      }
+      .stop-card .stop-icon {
+        background: #fff1f3;
+        border-color: #f1d8dc;
+        color: #bd2942;
+      }
+      .stop-card .stop-status {
+        color: #17181d;
+      }
+
+      @media (max-width: 1040px) {
+        .wrap {
+          grid-template-columns: minmax(0, 1fr) 310px;
+          gap: 15px;
+          padding-left: 18px;
+          padding-right: 18px;
+        }
+        .exam-panel-body {
+          padding: 17px;
+        }
+        .exam-hero {
+          padding: 24px 22px;
+        }
+      }
+      @media (max-width: 860px) {
+        .wrap {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 18px;
+        }
+        .camera-panel {
+          order: 2;
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .exam-main {
+          order: 1;
+        }
+        .camera-card .cam-viewport {
+          aspect-ratio: 16 / 9;
+        }
+      }
+      @media (max-width: 600px) {
+        .topbar {
+          min-height: 70px;
+          padding: 12px 15px;
+          gap: 10px;
+        }
+        .topbar .brand {
+          gap: 9px;
+        }
+        .brand-mark {
+          width: 37px;
+          height: 37px;
+          flex-basis: 37px;
+          border-radius: 8px;
+        }
+        .brand-copy strong {
+          font-size: 18px;
+        }
+        .brand-copy small {
+          font-size: 7px;
+          letter-spacing: 0.65px;
+        }
+        .topbar-right {
+          gap: 0;
+        }
+        .topbar-session {
+          display: none;
+        }
+        .timer-box {
+          min-width: 0;
+          padding: 8px 9px;
+          border-radius: 6px;
+        }
+        .timer-caption {
+          font-size: 7px;
+        }
+        .topbar .timer {
+          font-size: 10px;
+        }
+        .wrap {
+          padding: 22px 13px 30px;
+          gap: 15px;
+        }
+        .page-heading {
+          align-items: flex-start;
+          flex-direction: column;
+          gap: 12px;
+          margin-bottom: 14px;
+        }
+        .page-heading h1 {
+          font-size: 30px;
+        }
+        .page-heading p {
+          font-size: 12px;
+          margin-top: 8px;
+        }
+        .secure-pill {
+          padding: 8px 10px;
+        }
+        .exam-hero {
+          align-items: flex-start;
+          flex-direction: column;
+          gap: 13px;
+          padding: 25px 19px 20px;
+        }
+        .exam-hero h2 {
+          font-size: 25px;
+        }
+        .exam-hero p {
+          font-size: 11px;
+        }
+        .exam-zone::before {
+          top: 9px;
+          right: 9px;
+          font-size: 7px;
+          padding: 4px 5px;
+        }
+        .exam-panel-body {
+          padding: 14px;
+        }
+        #examContentGate {
+          padding: 24px 4px 19px;
+        }
+        #examContentGate h2 {
+          font-size: 22px;
+        }
+        #examContent > h2 {
+          font-size: 15px;
+        }
+        #examContent .question {
+          padding: 16px 13px;
+        }
+        #examContent .question > p {
+          font-size: 16px;
+          line-height: 1.55;
+          margin-bottom: 16px;
+        }
+        #examContent .options {
+          gap: 9px;
+        }
+        #examContent .options label {
+          min-height: 49px;
+          padding: 13px 11px;
+          gap: 10px;
+          font-size: 13px;
+          border-radius: 7px;
+        }
+        #examContent .options input {
+          width: 19px;
+          height: 19px;
+          flex-basis: 19px;
+        }
+        .exam-footer {
+          align-items: stretch;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .footer-note {
+          font-size: 10px;
+        }
+        #nextQuestion {
+          width: 100%;
+          min-height: 52px;
+          font-size: 14px;
+        }
+        .side-card-title {
+          min-height: 55px;
+          padding: 13px;
+        }
+        .cam-viewport {
+          margin: 12px;
+        }
+        .status-row {
+          padding: 0 12px 12px;
+        }
+        .face-status {
+          flex-basis: 100%;
+        }
+        .recording-wrap {
+          width: 100%;
+        }
+        .modal-content {
+          margin: 20vh auto;
+          padding: 22px 18px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          scroll-behavior: auto !important;
+        }
+      }
+
+      .gaze-bubble {
+        border-color: #087b4f !important;
+        background: rgba(8, 123, 79, 0.12) !important;
+        box-shadow: 0 0 0 5px rgba(8, 123, 79, 0.08);
+      }
+      .gaze-bubble::after {
+        background: rgba(8, 123, 79, 0.95) !important;
+      }
+      .gaze-bubble.alert {
+        background: rgba(189, 41, 66, 0.13) !important;
+        border-color: rgba(189, 41, 66, 0.7) !important;
+      }
+      .gaze-bubble.alert::after {
+        background: rgba(189, 41, 66, 0.95) !important;
+      }
+
+      /* Viewport-fit exam layout */
+      html,
+      body {
+        min-height: 100%;
+      }
+      body {
+        min-height: 100dvh;
+        overflow-x: hidden;
+      }
+      .wrap {
+        width: min(1600px, 100%);
+        height: calc(100dvh - 1px);
+        min-height: 0;
+        margin: 0 auto;
+        padding: clamp(12px, 2vh, 24px) clamp(14px, 2vw, 32px);
+        grid-template-columns: minmax(0, 1fr) minmax(280px, 30%);
+        gap: clamp(12px, 1.4vw, 22px);
+        align-items: stretch;
+      }
+      .exam-main {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .page-heading {
+        flex: 0 0 auto;
+        margin-bottom: clamp(10px, 1.5vh, 18px);
+      }
+      .page-heading h1 {
+        font-size: clamp(25px, 2.2vw, 34px);
+      }
+      .page-heading p {
+        margin-top: 5px;
+      }
+      .timer-box {
+        min-width: 145px;
+        padding: 9px 12px;
+        background: #eaf6ef;
+        border: 1px solid #cfe8d9;
+        border-radius: 5px;
+        align-items: flex-start;
+      }
+      .timer-caption {
+        color: #087b4f;
+      }
+      .topbar .timer,
+      .timer-box .timer {
+        color: #087b4f;
+      }
+      .exam-zone {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .exam-hero {
+        flex: 0 0 auto;
+        padding: clamp(16px, 2.2vh, 27px) clamp(18px, 2vw, 30px);
+      }
+      .exam-panel-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: clamp(14px, 1.8vw, 22px);
+        overflow-y: auto;
+      }
+      #examGate,
+      #examCard {
+        min-height: 0;
+      }
+      #examCard {
+        display: flex;
+        flex-direction: column;
+      }
+      #examContent {
+        min-height: 0;
+      }
+      .exam-footer {
+        margin-top: 16px;
+        padding-top: 14px;
+      }
+      .camera-panel {
+        height: 100%;
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr) auto;
+        gap: 12px;
+      }
+      .camera-card {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .camera-card .cam-viewport {
+        flex: 1 1 auto;
+        min-height: 130px;
+        aspect-ratio: auto;
+      }
+      .camera-card .status-row {
+        flex: 0 0 auto;
+      }
+      .camera-panel > .side-card:not(.camera-card) {
+        flex: 0 0 auto;
+      }
+      .monitor-list {
+        padding-top: 0;
+        padding-bottom: 4px;
+      }
+      .monitor-item {
+        padding: 8px 0;
+      }
+      @media (min-width: 861px) {
+        .exam-zone {
+          height: 100%;
+        }
+      }
+      @media (max-width: 860px) {
+        .wrap {
+          height: auto;
+          min-height: calc(100dvh - 1px);
+          grid-template-columns: minmax(0, 1fr);
+          padding: 18px 14px 24px;
+        }
+        .exam-zone {
+          flex: initial;
+        }
+        .exam-panel-body {
+          overflow: visible;
+        }
+        .camera-panel {
+          height: auto;
+          grid-template-rows: auto auto;
+        }
+        .camera-card .cam-viewport {
+          flex: initial;
+          aspect-ratio: 16 / 9;
+          min-height: 0;
+        }
+        .page-heading {
+          align-items: center;
+        }
+      }
+      @media (max-width: 600px) {
+        .page-heading {
+          align-items: flex-start;
+          flex-direction: row;
+        }
+        .page-heading h1 {
+          font-size: 26px;
+        }
+        .page-heading p {
+          display: none;
+        }
+        .timer-box {
+          min-width: 0;
+          padding: 7px 9px;
+        }
+        .timer-box .timer {
+          font-size: 10px;
+        }
+        .exam-hero {
+          padding: 22px 16px 18px;
+        }
+        .exam-hero h2 {
+          font-size: 22px;
+        }
+      }
+
+      /* Keep camera status and recording badge visible without colliding with guidelines. */
+      .camera-card {
+        min-height: 0;
+      }
+      .camera-card .status-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+      }
+      .camera-card .face-status {
+        min-width: 0;
+        width: 100%;
+        flex: initial;
+      }
+      .camera-card .recording-wrap {
+        width: 100%;
+        min-width: 0;
+        justify-self: start;
+      }
+
+      .camera-card .recording {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      .camera-card .recording {
+        position: static;
+        z-index: 1;
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+      .camera-panel > .side-card:not(.camera-card) {
+        position: relative;
+        z-index: 0;
+      }
+      @media (max-width: 420px) {
+        .camera-card .status-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .camera-card .recording-wrap {
+          justify-self: start;
+        }
+      }
+      /* Keep Recording Active visible above the guidelines */
+      .guidelines-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .guidelines-right {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      .guidelines-important {
+        color: #8a8d92;
+        font:
+          500 8px "DM Mono",
+          monospace;
+      }
+
+      .guidelines-title .recording {
+        position: static;
+        display: inline-flex;
+        flex-shrink: 0;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+
+      @media (max-width: 420px) {
+        .guidelines-title {
+          align-items: flex-start;
+        }
+
+        .guidelines-right {
+          width: 100%;
+        }
+      }
+
+      /* ===== FIT THE EXAM CARD TO ONE SCREEN (desktop / tablet) ===== */
+      :root {
+        --fit: 1;
+      }
+
+      @media (min-width: 861px) {
+        html,
+        body {
+          height: 100%;
+          overflow: hidden;
+        }
+
+        .page-heading p {
+          display: none;
+        }
+
+        .exam-panel-body {
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          padding: clamp(10px, 1.6vh, 20px);
+        }
+
+        #examCard:not([style*="none"]) {
+          display: flex !important;
+          flex-direction: column;
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow: hidden;
+          padding: clamp(12px, 2vh, 26px);
+        }
+
+        #examContent {
+          display: flex;
+          flex: 1 1 auto;
+          flex-direction: column;
+          min-height: 0;
+        }
+
+        #examContent .question {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+        }
+
+        .exam-footer {
+          flex: 0 0 auto;
+          margin-top: calc(14px * var(--fit));
+          padding-top: calc(12px * var(--fit));
+        }
+
+        #examContent > h2 {
+          margin-bottom: calc(12px * var(--fit));
+          font-size: calc(15px * var(--fit));
+        }
+
+        #examContent .question {
+          padding: calc(20px * var(--fit));
+        }
+
+        #examContent .question > p {
+          margin-bottom: calc(16px * var(--fit));
+          font-size: calc(16px * var(--fit));
+        }
+
+        #examContent .options {
+          gap: calc(9px * var(--fit));
+        }
+
+        #examContent .options label {
+          padding: calc(12px * var(--fit)) calc(14px * var(--fit));
+          font-size: calc(13px * var(--fit));
+        }
+      }
+      .hero-right {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      #strikeBox.strike-pill {
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
+        padding: 8px 10px;
+        border-radius: 4px;
+        background: #25262d;
+        border: 1px solid #42444c;
+        color: #e0e1e5;
+        font: 500 9px/1.4 "DM Mono", monospace;
+      }
+      #strikeBox.strike-pill.has-strikes {
+        background: #fff1f3;
+        border-color: #e7bfc8;
+        color: #c5334e;
+        font-weight: 700;
+      }
+
+      :root {
+        --min-opt-font: 14px;
+        --min-q-font: 16px;
+      }
+
+      #examContent .question:has(
+        .options[data-qtype="multiple-choice"]
+      ) {
+        overflow: visible;
+      }
+
+      #examContent .question:has(
+        .options[data-qtype="multiple-choice"]
+      ) > p {
+        max-height: 30vh;
+        overflow-y: auto;
+        font-size: max(var(--min-q-font), calc(16px * var(--fit))) !important;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"] {
+        --opt-font: max(var(--min-opt-font), calc(15px * var(--fit)));
+        --opt-lines: 2;
+        --opt-pad: 10px;
+        --opt-height: calc(
+          var(--opt-font) * 1.4 * var(--opt-lines) + var(--opt-pad) * 2 + 2px
+        );
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-auto-rows: var(--opt-height);
+        gap: 10px;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"] > .opt {
+        position: relative;
+        min-width: 0;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"] > .opt > label {
+        position: absolute;
+        inset: 0;
+        height: 100%;
+        min-height: 0;
+        margin: 0;
+        padding: var(--opt-pad) 12px;
+        align-items: center;
+        font-size: var(--opt-font);
+        line-height: 1.4;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"] .opt-text {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: var(--opt-lines);
+        line-clamp: var(--opt-lines);
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt
+        > label:hover,
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt
+        > label:focus-within {
+        height: auto;
+        min-height: 100%;
+        z-index: 20;
+        border-color: #087b4f;
+        box-shadow: 0 14px 30px rgba(17, 18, 23, 0.2);
+      }
+
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt
+        > label:hover
+        .opt-text,
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt
+        > label:focus-within
+        .opt-text {
+        display: block;
+        -webkit-line-clamp: unset;
+        line-clamp: unset;
+        max-height: 45vh;
+        overflow-y: auto;
+      }
+
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt:last-child
+        > label,
+      #examContent .options[data-qtype="multiple-choice"]
+        > .opt:nth-last-child(2):nth-child(odd):not(:first-child)
+        > label {
+        inset: auto 0 0;
+      }
+
+      @media (max-width: 900px) and (pointer: coarse) {
+        #examCard {
+          width: min(80vw, 560px);
+          margin-inline: auto;
+        }
+      }
+
+      @media (max-width: 599px) {
+        #examContent .options[data-qtype="multiple-choice"] {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      @media (max-width: 600px) and (pointer: coarse) {
+        :root {
+          --mobile-exam-card-height: clamp(311px, 54.4dvh, 482px);
+        }
+
+        html,
+        body {
+          overscroll-behavior-y: none;
+        }
+
+        .wrap {
+          padding: 10px 8px calc(18px + env(safe-area-inset-bottom));
+          gap: 12px;
+          overscroll-behavior-y: none;
+        }
+
+        .exam-panel-body {
+          padding: 10px;
+        }
+
+        .exam-hero {
+          gap: 10px;
+          padding: 18px 14px 14px;
+        }
+
+        #examGate {
+          display: flex;
+          height: var(--mobile-exam-card-height);
+          align-items: center;
+          justify-content: center;
+        }
+
+        #examGate[style*="block"] {
+          display: flex !important;
+        }
+
+        #examContentGate {
+          width: 100%;
+          transform: translateY(-8%);
+        }
+
+        #examCard {
+          height: var(--mobile-exam-card-height);
+          padding: 12px;
+        }
+
+        #examCard:not([style*="none"]) {
+          display: flex !important;
+          flex-direction: column;
+        }
+
+        #examContent {
+          display: flex;
+          flex: 1 1 auto;
+          flex-direction: column;
+          min-height: 0;
+        }
+
+        #examContent .question {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        #examContent .question:has(
+          .options[data-qtype="multiple-choice"]
+        ) {
+          overflow-y: auto;
+        }
+
+        .exam-footer {
+          flex: 0 0 auto;
+          margin-top: 10px;
+          padding-top: 10px;
+        }
+
+        #examContent .question {
+          padding: 14px 12px;
+        }
+
+        #examContent .options label {
+          min-height: 58px;
+          padding: 14px 12px;
+          font-size: 14px;
+        }
+
+        #examContent .options[data-qtype="multiple-choice"] {
+          --opt-pad: 12px;
+          --opt-height: max(
+            60px,
+            calc(
+              var(--opt-font) * 1.4 * var(--opt-lines) +
+                var(--opt-pad) * 2 + 2px
+            )
+          );
+          gap: 8px;
+        }
+
+        #examContent .options[data-qtype="multiple-choice"] > .opt > label {
+          padding: var(--opt-pad) 12px;
+        }
+
+        #nextQuestion {
+          min-height: 60px;
+          font-size: 15px;
+        }
+      }
+
+    </style>
+  </head>
+
+  <body>
+    <div class="wrap">
+      <main class="exam-main">
+        <div class="page-heading">
+          <div>
+            <h1>Examination</h1>
+            <p>
+              Answer each question carefully. Your responses are saved as you
+              continue through the exam.
+            </p>
+          </div>
+          <div class="timer-box">
+            <span class="timer-caption">TIME LEFT</span>
+            <div class="timer" id="countdown">Time Left: 00:00</div>
+          </div>
+        </div>
+
+        <section class="exam-zone" id="examZone" aria-label="Exam questions">
+          <div class="exam-hero">
+            <div>
+              <span class="hero-overline">ASSESSMENT WORKSPACE</span>
+              <h2>Answer Sheet</h2>
+              <p>Choose the best answer for each question.</p>
+            </div>
+            <div class="hero-right">
+              <div
+                id="strikeBox"
+                class="strike-pill"
+                role="status"
+                aria-live="polite"
+              >
+                Strikes: –
+              </div>
+              <div class="hero-status">
+                <span class="hero-status-dot"></span> Proctored session
+              </div>
+            </div>
+          </div>
+
+          <div class="exam-panel-body">
+            <!-- Gate card stays connected to the original face-verification flow. -->
+            <div id="examGate" class="card exam-stage">
+              <div id="examContentGate">
+                <h2>Face verification required</h2>
+                <p>Please look at the recording icon to start your exam.</p>
+                <div
+                  style="
+                    display: flex;
+                    justify-content: center;
+                    margin-top: 12px;
+                  "
+                >
+                  <span
+                    class="record-icon record-icon--gate"
+                    role="img"
+                    aria-label="Recording"
+                  ></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- The dynamic question renderer and Next/Submit button IDs are unchanged. -->
+            <div class="card exam-stage" id="examCard" style="display: none">
+              <div id="examContent">
+                <h2>Question 1</h2>
+                <div class="question"><p>Loading questions...</p></div>
+              </div>
+
+              <div class="exam-footer">
+                <button class="btn" id="nextQuestion" type="button">
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <aside class="camera-panel" aria-label="Exam proctoring and guidelines">
+        <section class="side-card camera-card">
+          <div class="side-card-title">
+            <div>
+              <h3>Proctoring Camera</h3>
+              <p>Live face verification</p>
+            </div>
+            <span class="live-pill"><span class="live-dot"></span> LIVE</span>
+          </div>
+          <div class="cam-viewport">
+            <video id="input_video" autoplay playsinline muted></video>
+            <canvas id="overlay"></canvas>
+            <div class="camera-corner">FOTS SECURE MONITORING</div>
+          </div>
+          <div class="status-row">
+            <div id="faceStatus" class="face-status bad">
+              <span id="faceIcon" aria-hidden="true">X</span>
+              <div>
+                <div class="verified-line" id="faceText">Face not verified</div>
+                <div class="status-description">
+                  Please center your face in the box and keep your eyes on the
+                  screen.
+                </div>
+              </div>
+            </div>
+            <div class="recording-wrap">
+              <div class="recording" id="recLabel">
+                <span class="record-icon" aria-hidden="true"></span>
+                Recording. Active
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="side-card">
+          <div class="side-card-title guidelines-title">
+            <span>Exam Guidelines</span>
+
+            <div class="guidelines-right">
+              <span class="guidelines-important">IMPORTANT</span>
+            </div>
+          </div>
+          <div class="monitor-list">
+            <div class="monitor-item">
+              <span class="monitor-index">01</span>
+              <div>
+                <strong>Stay centered</strong>
+                <p>
+                  Keep your face visible to the proctoring camera while
+                  answering.
+                </p>
+              </div>
+            </div>
+            <div class="monitor-item">
+              <span class="monitor-index">02</span>
+              <div>
+                <strong>Read each question</strong>
+                <p>Choose or enter your answer before using Next.</p>
+              </div>
+            </div>
+            <div class="monitor-item">
+              <span class="monitor-index">03</span>
+              <div>
+                <strong>Submit when finished</strong>
+                <p>
+                  Review your final answer and confirm submission when prompted.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <!-- Confirmation Modal -->
+    <div id="confirmModal" class="modal">
+      <div class="modal-content">
+        <p>Are you sure you want to submit the exam?</p>
+        <hr style="border: 2px solid blue" />
+        <button
+          id="confirmYes"
+          class="btn"
+          style="background: var(--ok); color: #fff"
+        >
+          Yes
+        </button>
+        <button
+          id="confirmNo"
+          class="btn"
+          style="background: var(--warn); color: #fff"
+        >
+          No
+        </button>
+      </div>
+    </div>
+    <div id="answermodelneeded" class="modal">
+      <div class="modal-content">
+        <hr style="border: 2px solid red" />
+        <p>Please answer this question before proceeding</p>
+        <button
+          id="answerOkBtn"
+          class="btn"
+          style="background: var(--ok); color: #fff; width: 100px"
+        >
+          OK
+        </button>
+      </div>
+    </div>
+    <div
+      id="stopModal"
+      class="modal"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="stopTitle"
+      aria-describedby="stopMsg"
+    >
+      <div class="modal-content stop-card">
+        <div class="stop-icon" aria-hidden="true">■</div>
+        <h3 id="stopTitle">Exam Stopped</h3>
+        <p id="stopMsg">
+          Your instructor has stopped this exam session. Your answers are being
+          saved and submitted.
+        </p>
+        <div id="stopStatus" class="stop-status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Submitting your answers…</span>
+        </div>
+        <div id="stopFailed" style="display: none">
+          <p>We couldn't submit yet. Check your connection and try again.</p>
+          <button id="stopRetryBtn" class="btn">Try Again</button>
+        </div>
+        <div id="stopComplete" style="display: none">
+          <p>Your instructor stopped this exam. Your answers have been submitted.</p>
+          <button id="stopContinueBtn" class="btn">Continue</button>
+        </div>
+      </div>
+    </div>
+    <div
+      id="strikeLimitModal"
+      class="modal"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="strikeLimitTitle"
+      aria-describedby="strikeLimitMsg"
+    >
+      <div class="modal-content stop-card">
+        <div class="stop-icon" aria-hidden="true">!</div>
+        <h3 id="strikeLimitTitle">Strike limit exceeded</h3>
+        <p id="strikeLimitMsg">
+          You have gone over the exam strike limit. Your exam will be submitted
+          automatically and marked as incomplete.
+        </p>
+        <div id="strikeLimitCountdown" class="stop-status">
+          <span>Submitting in <b id="strikeLimitSeconds">5</b> seconds…</span>
+        </div>
+        <div id="strikeLimitSubmitting" class="stop-status" style="display: none">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Submitting your answers…</span>
+        </div>
+        <div id="strikeLimitFailed" style="display: none">
+          <p>We couldn't submit yet. Check your connection and try again.</p>
+          <button id="strikeLimitRetryBtn" class="btn">Try Again</button>
+        </div>
+      </div>
+    </div>
+    <div
+      id="screenShareModal"
+      class="modal"
+      role="alertdialog"
+      aria-modal="true"
+      aria-hidden="true"
+      aria-labelledby="screenShareTitle"
+      aria-describedby="screenShareMessage"
+    >
+      <div class="modal-content">
+        <h3 id="screenShareTitle">Screen sharing stopped</h3>
+        <p id="screenShareMessage">
+          Share your entire screen again to continue the exam.
+        </p>
+        <p>Auto-submit in <b id="reshareLeft">45</b> seconds.</p>
+        <button id="reshareBtn" class="btn">Share screen again</button>
+        <p id="reshareErr" style="display: none; color: #ff6b6b">
+          Screen sharing was not restored. Choose your entire screen and allow
+          sharing.
+        </p>
+      </div>
+    </div>
+
+    <!-- Gaze bubble must stay OUTSIDE wrap -->
+    <div
+      id="gazeBubble"
+      class="gaze-bubble"
+       style="left: 50%; top: 50%; display: block"
+    ></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="gaze-core.js"></script>
+
+    <script>
+      // Bridge function for cross-platform communication
+      window.sendToHost = function (data) {
+        // Try mobile bridge first (InAppWebView)
+        if (
+          window.flutter_inappwebview &&
+          window.flutter_inappwebview.callHandler
+        ) {
+          window.flutter_inappwebview.callHandler("flutterMessage", data);
+        }
+        // Fallback to web postMessage
+        else if (window.parent && window.parent !== window) {
+          window.parent.postMessage(data, "*");
+        }
+      };
+    </script>
+
+    <script>
+      const videoElement = document.getElementById("input_video");
+      const canvasElement = document.getElementById("overlay");
+      const canvasCtx = canvasElement.getContext("2d");
+      const faceStatus = document.getElementById("faceStatus");
+      const faceText = document.getElementById("faceText");
+      const faceIcon = document.getElementById("faceIcon");
+      const countdownEl = document.getElementById("countdown");
+      const submitBtn = document.getElementById("submitBtn");
+      const examCard = document.getElementById("examCard");
+      const gazeBubble = document.getElementById("gazeBubble");
+
+      let totalSeconds = 60 * 60;
+      window.allowStrikes = false;
+
+      function formatRemaining(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const hours = Math.floor(totalSec / 3600);
+        const minutes = Math.floor((totalSec % 3600) / 60);
+        const seconds = totalSec % 60;
+        if (hours > 0) {
+          return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+        }
+        return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+      }
+
+      const faceMesh = new FaceMesh({
+        locateFile: (file) =>
+          `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`,
+      });
+      const faceInputCropper = GazeCore.createFaceInputCropper();
+      faceMesh.setOptions({
+        maxNumFaces: 1,
+        refineLandmarks: true,
+        minDetectionConfidence: 0.55,
+        minTrackingConfidence: 0.55,
+      });
+      let camera = null;
+      let trackingDisposed = false;
+      let animationFrameId = null;
+
+      function disposeExamTracking({ preserveParentScreen = false } = {}) {
+        if (trackingDisposed) return;
+        trackingDisposed = true;
+        window.__examTrackingDisposed = true;
+        window.stopRings?.();
+        if (animationFrameId !== null) {
+          cancelAnimationFrame(animationFrameId);
+          animationFrameId = null;
+        }
+        try {
+          camera?.stop();
+        } catch (err) {
+          console.warn("Could not stop the exam camera:", err);
+        }
+        camera = null;
+        window.camera = null;
+        for (const track of videoElement.srcObject?.getTracks?.() ?? []) {
+          track.stop();
+        }
+        videoElement.srcObject = null;
+        for (const track of window.cameraCaptureStream?.getTracks?.() ?? []) {
+          track.stop();
+        }
+        if (!(preserveParentScreen && window.__inheritedParentScreen)) {
+          for (const track of window.cheatCaptureStream?.getTracks?.() ?? []) {
+            track.stop();
+          }
+        }
+        window.cameraCaptureStream = null;
+        window.cheatCaptureStream = null;
+        try {
+          Promise.resolve(faceMesh.close()).catch((err) =>
+            console.warn("Could not close the exam face detector:", err),
+          );
+        } catch (err) {
+          console.warn("Could not close the exam face detector:", err);
+        }
+        YoloEye.dispose();
+      }
+
+      window.disposeExamTracking = disposeExamTracking;
+      window.addEventListener(
+        "pagehide",
+        () =>
+          disposeExamTracking({
+            preserveParentScreen: window.isPageReload === true,
+          }),
+        { once: true },
+      );
+      window.addEventListener("message", (event) => {
+        if (event.data?.action === "dispose") disposeExamTracking();
+      });
+
+      let verified = false;
+      let lastVerifiedChange = Date.now();
+      const STABLE_MS = 300;
+      let strikes = 0;
+      let blocked = false;
+      window.__examIsMobilePlatform = (() => {
+        const queryPlatform = new URLSearchParams(location.search).get("platform");
+        if (queryPlatform === "mobile" || queryPlatform === "pc") {
+          return queryPlatform === "mobile";
+        }
+        const ua = navigator.userAgent || "";
+        const platform =
+          navigator.userAgentData?.platform || navigator.platform || "";
+        const mobileDevice =
+          navigator.userAgentData?.mobile === true ||
+          /Android|iPhone|iPad|iPod|IEMobile|Windows Phone/i.test(ua) ||
+          (/MacIntel/i.test(platform) && navigator.maxTouchPoints > 1);
+        if (mobileDevice) return true;
+        const desktopDevice =
+          /Windows NT|Macintosh|X11|CrOS|Linux x86_64/i.test(ua) ||
+          /Win32|Win64|Windows|MacIntel|Linux x86_64/i.test(platform);
+        return desktopDevice ? false : matchMedia("(pointer: coarse)").matches;
+      })();
+
+      let bubbleX = window.innerWidth / 2,
+        bubbleY = window.innerHeight / 2;
+      let targetX = bubbleX,
+        targetY = bubbleY;
+      let bubbleR = 30,
+        targetR = 30;
+      let lastBubbleT = performance.now();
+      const BUBBLE_TAU_MS = window.__examIsMobilePlatform ? 460 : 200;
+      const SENSITIVITY = 10.4;
+
+      function showCameraUnavailable() {
+        faceStatus.classList.remove("ok");
+        faceStatus.classList.add("bad");
+        faceText.textContent =
+          "Camera unavailable — try localhost or allow camera access.";
+        faceIcon.textContent = "⚠";
+      }
+    </script>
+    <script src="yolo-eye.js"></script>
+    <script src="exam-gaze-block.js"></script>
+    <script src="gaze-metrics.js"></script>
+    <script>
+      const GATE_CONFIG = window.examGazeGateConfig || {
+        durationMs: 5000,
+        stageMs: 5000,
+        instructions: [],
+      };
+      const GATE_DELAY_MS = GATE_CONFIG.durationMs;
+      const GATE_DEFAULT_TEXT =
+        "Look at the recording icon and keep your face steady to start your exam.";
+      let gateTimer = null;
+      let gateDeadline = 0;
+      let gateOpening = false;
+      window.gazeCalibrationReadyForExam = false;
+
+      const MIN_FIT = 0.75;
+      let sharedFit = 1;
+      let examFitCalibrated = false;
+      let examFitCalibrating = false;
+
+      function fitIsActive() {
+        const card = document.getElementById("examCard");
+        return window.innerWidth > 860 && card && card.offsetParent !== null;
+      }
+
+      function measureFit(start) {
+        const root = document.documentElement.style;
+        const question = document.querySelector("#examContent .question");
+        if (!question) return start;
+        let fit = start;
+        root.setProperty("--fit", fit);
+        while (
+          question.scrollHeight > question.clientHeight + 1 &&
+          fit > MIN_FIT
+        ) {
+          fit = Math.round((fit - 0.04) * 100) / 100;
+          root.setProperty("--fit", fit);
+        }
+        return fit;
+      }
+
+      window.calibrateExamFit = function () {
+        if (
+          examFitCalibrating ||
+          !fitIsActive() ||
+          !window.questions?.length
+        ) {
+          return;
+        }
+        const content = document.getElementById("examContent");
+        if (!content) return;
+
+        examFitCalibrating = true;
+        try {
+          sharedFit = measureFit(1);
+          examFitCalibrated = true;
+          document.documentElement.style.setProperty("--fit", sharedFit);
+        } finally {
+          examFitCalibrating = false;
+        }
+      };
+
+      window.fitExamContent = function (force = false) {
+        const root = document.documentElement.style;
+        if (!fitIsActive()) {
+          examFitCalibrated = false;
+          root.setProperty("--fit", "1");
+          return;
+        }
+        if (force) examFitCalibrated = false;
+        if (!examFitCalibrated) window.calibrateExamFit();
+        root.setProperty("--fit", sharedFit);
+      };
+
+      let fitResizeTimer;
+      window.addEventListener("resize", () => {
+        clearTimeout(fitResizeTimer);
+        fitResizeTimer = setTimeout(() => {
+          examFitCalibrated = false;
+          window.fitExamContent();
+        }, 150);
+      });
+      document.fonts?.ready.then(() => {
+        examFitCalibrated = false;
+        window.fitExamContent();
+      });
+      const examPanelBody = document.querySelector(".exam-panel-body");
+      if (examPanelBody) {
+        new ResizeObserver(() => window.fitExamContent()).observe(
+          examPanelBody,
+        );
+      }
+
+      async function openExamFromGate() {
+        if (
+          gateOpening ||
+          window.examStarted ||
+          !window.gazeCalibrationReadyForExam
+        ) return;
+        gateOpening = true;
+        if (gateTimer !== null) {
+          clearInterval(gateTimer);
+          gateTimer = null;
+        }
+        try {
+          await window.gazeLearningReady;
+        } catch (err) {
+          console.warn("Could not restore saved gate gaze samples:", err);
+        }
+        if (
+          window.examStarted ||
+          !window.gazeCalibrationReadyForExam ||
+          !verified ||
+          gateDeadline === 0
+        ) {
+          window.resetExamGateLearning?.();
+          gateOpening = false;
+          return;
+        }
+
+        const gateLearningPromise = window.learnFromRecordingIconGate?.();
+        gateOpening = false;
+        window.examStarted = true;
+        window.allowStrikes = true;
+        sessionStorage.setItem("examStarted", "1");
+        document.getElementById("examGate").style.display = "none";
+        document.getElementById("examCard").style.display = "block";
+        window.startRings?.();
+        
+        requestAnimationFrame(() => {
+          // Fit the visible question after the exam card is laid out.
+          window.fitExamContent();
+        });
+        
+        console.log(
+          "Face verified through the position-calibration sweep → starting exam…",
+        );
+        
+        // Process gate learning asynchronously (doesn't block exam opening)
+        Promise.resolve(gateLearningPromise)
+          .then((result) => {
+            console.log(
+              "Recording-icon gate learning:",
+              result || "unavailable",
+            );
+          })
+          .catch((err) => {
+            console.error("Recording-icon gate learning failed:", err);
+          });
+
+      }
+
+      function startGateCountdown() {
+        if (
+          gateTimer !== null ||
+          window.examStarted ||
+          !window.gazeCalibrationReadyForExam
+        ) return;
+
+        window.beginExamGateLearning?.();
+        gateDeadline = Date.now() + GATE_DELAY_MS;
+        const message = document.querySelector("#examContentGate p");
+        const renderCountdown = () => {
+          const elapsedMs = Math.max(
+            0,
+            GATE_DELAY_MS - (gateDeadline - Date.now()),
+          );
+          const stageIndex = Math.min(
+            GATE_CONFIG.instructions.length - 1,
+            Math.floor(elapsedMs / GATE_CONFIG.stageMs),
+          );
+          const instruction =
+            stageIndex >= 0 ? GATE_CONFIG.instructions[stageIndex] : "";
+          const secondsLeft = Math.max(
+            0,
+            Math.ceil((gateDeadline - Date.now()) / 1000),
+          );
+          if (message) {
+            message.textContent =
+              secondsLeft > 0
+                ? `Face verified. ${instruction} Exam starts in ${secondsLeft}s.`
+                : GATE_DEFAULT_TEXT;
+          }
+          if (secondsLeft === 0) openExamFromGate();
+        };
+
+        renderCountdown();
+        if (!window.examStarted) {
+          gateTimer = setInterval(renderCountdown, 200);
+        }
+      }
+
+      function cancelGateCountdown() {
+        if (gateTimer !== null) clearInterval(gateTimer);
+        gateTimer = null;
+        gateDeadline = 0;
+        window.resetExamGateLearning?.();
+        const message = document.querySelector("#examContentGate p");
+        if (message) message.textContent = GATE_DEFAULT_TEXT;
+      }
+
+      function setVerification(ok, reason) {
+        const now = Date.now();
+        if (ok !== verified && now - lastVerifiedChange < STABLE_MS) return;
+        if (ok !== verified) {
+          verified = ok;
+          lastVerifiedChange = now;
+          if (verified) {
+            faceStatus.classList.remove("bad");
+            faceStatus.classList.add("ok");
+            faceIcon.textContent = "✔";
+          } else {
+            faceStatus.classList.remove("ok");
+            faceStatus.classList.add("bad");
+            faceIcon.textContent = "⚠";
+          }
+        }
+        const nextText =
+          reason || (verified ? "Face verified" : "Face not verified");
+        if (faceText.textContent !== nextText) {
+          faceText.textContent = nextText;
+        }
+        if (!window.gazeCalibrationReadyForExam && window.gazeCalibrationBlockReason) {
+          cancelGateCountdown();
+          if (faceText.textContent !== window.gazeCalibrationBlockReason) {
+            faceText.textContent = window.gazeCalibrationBlockReason;
+          }
+          return;
+        }
+        if (!window.examStarted) {
+          if (verified && window.gazeCalibrationReadyForExam) {
+            startGateCountdown();
+          } else if (verified) {
+            cancelGateCountdown();
+            if (faceText.textContent !== "Loading your saved gaze calibration…") {
+              faceText.textContent = "Loading your saved gaze calibration…";
+            }
+          } else {
+            cancelGateCountdown();
+          }
+        }
+      }
+
+      function updateBubble() {
+        if (window.gazeBlinkHolding) return;
+        // Time-based smoothing: extra calls harmless, framerate-independent
+        const now = performance.now();
+        const dt = Math.min(now - lastBubbleT, 100);
+        lastBubbleT = now;
+        const a = 1 - Math.exp(-dt / BUBBLE_TAU_MS);
+        
+        // Apply damping to downward Y movement during near-blink conditions
+        // This prevents the bubble from moving down when EAR is low (eyelids closing)
+        const currentEar = window.currentEyeEar || 0.3; // Get current EAR from gaze tracking
+        const earThreshold = 0.15; // Below this = likely blinking/closing eyes
+        const isDampingNeeded = currentEar < earThreshold && targetY > bubbleY;
+        
+        // X movement: normal smoothing
+        bubbleX += (targetX - bubbleX) * a;
+        
+        // Y movement: apply strong damping if moving down during low EAR
+        let aY = a;
+        if (isDampingNeeded) {
+          // Scale damping based on how low the EAR is
+          // EAR 0.11 (blink threshold) = 90% slower
+          // EAR 0.15 (normal) = normal speed
+          const dampingStrength = Math.max(0, (earThreshold - currentEar) / earThreshold);
+          aY = a * (1 - dampingStrength * 0.9); // Reduce speed by up to 90%
+        }
+        bubbleY += (targetY - bubbleY) * aY;
+        
+        // grows fast when the model gets unsure, shrinks slowly so it doesn't pulse every frame
+        const ar = 1 - Math.exp(-dt / (targetR > bubbleR ? 120 : 450));
+        bubbleR += (targetR - bubbleR) * ar;
+        const d = `${bubbleR * 2}px`;
+        gazeBubble.style.width = d;
+        gazeBubble.style.height = d;
+        gazeBubble.style.left = `${bubbleX}px`;
+        gazeBubble.style.top = `${bubbleY}px`;
+      }
+
+      function animLoop() {
+        if (trackingDisposed) return;
+        updateBubble();
+        animationFrameId = requestAnimationFrame(animLoop);
+      }
+      animLoop();
+
+      // Initialize camera AFTER YOLO is ready (critical for gaze tracking to work!)
+      window.examCameraReady = (async () => {
+        try {
+          await window.examGazeCalibrationReady;
+          if (trackingDisposed) return;
+          console.log("Waiting for YOLO eye model to initialize...");
+          // Wait for YOLO to initialize first - THIS IS CRITICAL!
+          await YoloEye.init();
+          if (trackingDisposed) return;
+          console.log("YOLO eye model ready, starting camera...");
+
+          // Load calibration to get camera resolution
+          const calData = GazeCore.loadCalibration();
+
+          camera = new Camera(videoElement, {
+            onFrame: async () => {
+              if (trackingDisposed || window.submitting) return;
+              await faceMesh.send({
+                image: faceInputCropper.prepare(videoElement),
+              });
+            },
+            facingMode: "user",
+          
+            width: calData?.camera?.w || 1920,
+            height: calData?.camera?.h || 1080,
+          });
+          window.camera = camera; // expose so handleSuccessfulSubmission can stop it
+          faceMesh.onResults((results) =>
+            onResults(faceInputCropper.mapResults(results)),
+          );
+          await camera.start();
+          if (trackingDisposed) {
+            camera.stop();
+            camera = null;
+            return;
+          }
+          console.log("Camera started successfully");
+        } catch (err) {
+          if (!trackingDisposed) {
+            console.error("Camera/YOLO initialization failed:", err);
+            showCameraUnavailable();
+          }
+        }
+      })();
+      let matchingPool = [];
+      let questions = [];
+
+      function generateQuestionHtml(
+        q,
+        currentQuestionIndex,
+        answers,
+        matchingPool,
+      ) {
+        const selectedAnswer = answers?.[q.id] ?? null;
+        const qType = (q.type || "multiple-choice").toLowerCase();
+
+        // Save helper
+        const save = () =>
+          `onchange="handleAnswerChange(${currentQuestionIndex})"`;
+        const optionHtml = (opt, checked) => `
+          <div class="opt">
+            <label>
+              <input type="radio" name="${q.id}" value="${opt}" ${checked} ${save()}>
+              <span class="opt-text">${opt}</span>
+            </label>
+          </div>`;
+
+        let html = `
+          <h2>Question ${currentQuestionIndex + 1}</h2>
+          <div class="question">
+            <p>${q.questionText ?? ""}</p>
+            <div class="options" data-qid="${q.id}" data-qtype="${qType}">
+        `;
+
+        //multiple-choice
+        if (qType === "multiple-choice") {
+          (q.options ?? []).forEach((opt) => {
+            const checked = opt === selectedAnswer ? "checked" : "";
+            html += optionHtml(opt, checked);
+          });
+        }
+
+        //true-false
+        else if (qType === "true-false") {
+          ["True", "False"].forEach((opt) => {
+            const checked = opt === selectedAnswer ? "checked" : "";
+            html += `
+              <label>
+                <input type="radio" name="${q.id}" value="${opt}" ${checked} ${save()}>
+                ${opt}
+              </label>`;
+          });
+        }
+
+        // checkbox
+        else if (qType === "checkbox") {
+          (q.options ?? []).forEach((opt) => {
+            const checked =
+              Array.isArray(selectedAnswer) && selectedAnswer.includes(opt)
+                ? "checked"
+                : "";
+            html += `
+              <label>
+                <input type="checkbox" name="${q.id}" value="${opt}" ${checked} ${save()}>
+                ${opt}
+              </label>`;
+          });
+        }
+
+        //matching
+        else if (qType === "matching" || qType === "dropdown") {
+          const pool = Array.isArray(matchingPool) ? matchingPool : [];
+          html += `<select name="${q.id}" data-qid="${q.id}" ${save()}>
+            <option value="">Select answer</option>
+          `;
+          pool.forEach((m) => {
+            const selected = m === selectedAnswer ? "selected" : "";
+            html += `<option value="${m}" ${selected}>${m}</option>`;
+          });
+          html += `</select>`;
+        }
+
+        //unsupported type
+        else {
+          html += `<p>Unsupported question type: ${qType}</p>`;
+        }
+
+        html += `</div></div>`;
+        return html;
+      }
+
+      window.addEventListener("resize", () => {
+        bubbleX = window.innerWidth / 2;
+        bubbleY = window.innerHeight / 2;
+        targetX = bubbleX;
+        targetY = bubbleY;
+      });
+
+      console.log(
+        "Eye-bubble exam loaded. Run via localhost or allow camera access.",
+      );
+    </script>
+    <script>
+      (() => {
+        if (window.__examIsMobilePlatform) return;
+        const trigger = 60;
+        const maxPull = 90;
+        const indicator = document.createElement("div");
+        indicator.id = "ptrIndicator";
+        indicator.setAttribute("role", "status");
+        indicator.setAttribute("aria-label", "Reloading exam");
+        indicator.setAttribute("aria-live", "polite");
+        const spinner = document.createElement("div");
+        spinner.className = "ptr-spinner";
+        indicator.appendChild(spinner);
+        document.body.appendChild(indicator);
+
+        let startY = 0;
+        let pull = 0;
+        let tracking = false;
+        let busy = false;
+        let activePointerId = null;
+
+        const atTop = (target) => {
+          let element =
+            target instanceof Element ? target : target?.parentElement;
+          while (
+            element &&
+            element !== document.body &&
+            element !== document.documentElement
+          ) {
+            const style = window.getComputedStyle(element);
+            const scrollable = /(auto|scroll|overlay)/.test(style.overflowY);
+            if (
+              scrollable &&
+              element.scrollHeight > element.clientHeight &&
+              element.scrollTop > 0
+            ) {
+              return false;
+            }
+            element = element.parentElement;
+          }
+          return (document.scrollingElement?.scrollTop ?? 0) <= 0;
+        };
+
+        const setPull = (pixels) => {
+          indicator.style.transition = "none";
+          indicator.style.opacity = Math.min(pixels / trigger, 1);
+          indicator.style.transform = `translate(-50%, ${pixels - 50}px)`;
+          spinner.style.transform = `rotate(${pixels * 5}deg)`;
+        };
+
+        const release = (show) => {
+          indicator.style.transition = "transform .2s, opacity .2s";
+          indicator.style.transform = show
+            ? "translate(-50%, 18px)"
+            : "translate(-50%, -50px)";
+          indicator.style.opacity = show ? 1 : 0;
+          spinner.style.transform = "";
+          indicator.classList.toggle("loading", show);
+        };
+
+        const runReload = async () => {
+          if (
+            busy ||
+            window.submitting ||
+            window.examFinished ||
+            !window.examData?.examId ||
+            typeof window.waitForExamWrites !== "function"
+          ) {
+            return;
+          }
+          busy = true;
+          release(true);
+          let timeoutId;
+          try {
+            const writesFlushed = await Promise.race([
+              window.waitForExamWrites().then(() => true),
+              new Promise((resolve) => {
+                timeoutId = window.setTimeout(() => resolve(false), 3000);
+              }),
+            ]);
+            if (timeoutId) window.clearTimeout(timeoutId);
+            if (!writesFlushed) {
+              throw new Error("Timed out waiting for saved answers to sync.");
+            }
+            window.skipIncompleteOnNextUnload = true;
+            window.setTimeout(() => window.location.reload(), 650);
+          } catch (error) {
+            if (timeoutId) window.clearTimeout(timeoutId);
+            console.error("Could not prepare the exam for reload:", error);
+            window.skipIncompleteOnNextUnload = false;
+            busy = false;
+            indicator.classList.remove("loading");
+            indicator.classList.add("error");
+            indicator.setAttribute(
+              "aria-label",
+              "Could not sync answers. Exam was not reloaded.",
+            );
+            indicator.style.transition = "transform .2s, opacity .2s";
+            indicator.style.transform = "translate(-50%, 18px)";
+            indicator.style.opacity = 1;
+            window.setTimeout(() => {
+              indicator.classList.remove("error");
+              indicator.setAttribute("aria-label", "Reloading exam");
+              release(false);
+            }, 1600);
+          }
+        };
+
+        document.addEventListener("click", (event) => {
+          const target = event.target;
+          if (
+            target instanceof Element &&
+            target.closest("[data-reload-questions]")
+          ) {
+            if (
+              !busy &&
+              !window.submitting &&
+              !window.examFinished &&
+              typeof window.reloadExamQuestions === "function"
+            ) {
+              void window.reloadExamQuestions({ manual: true });
+            }
+          }
+        });
+
+        document.addEventListener("pointerdown", (event) => {
+          const target = event.target;
+          const interactive =
+            target instanceof Element &&
+            target.closest(
+              "button, input, select, textarea, a, label, [contenteditable='true']",
+            );
+          tracking =
+            !busy &&
+            !window.submitting &&
+            !window.examFinished &&
+            event.isPrimary &&
+            event.button === 0 &&
+            !interactive &&
+            atTop(target);
+          if (tracking) {
+            activePointerId = event.pointerId;
+            startY = event.clientY;
+            pull = 0;
+          }
+        });
+
+        document.addEventListener(
+          "pointermove",
+          (event) => {
+            if (!tracking || event.pointerId !== activePointerId) return;
+            if (!atTop(event.target)) {
+              tracking = false;
+              activePointerId = null;
+              release(false);
+              return;
+            }
+            const deltaY = event.clientY - startY;
+            if (deltaY <= 0) {
+              pull = 0;
+              release(false);
+              return;
+            }
+            if (event.cancelable) event.preventDefault();
+            pull = Math.min(deltaY * 0.65, maxPull);
+            setPull(pull);
+          },
+          { passive: false },
+        );
+
+        const finishPull = (event) => {
+          if (!tracking || event.pointerId !== activePointerId) return;
+          tracking = false;
+          activePointerId = null;
+          if (pull < trigger) {
+            release(false);
+            return;
+          }
+          void runReload();
+        };
+
+        document.addEventListener("pointerup", finishPull);
+        document.addEventListener("pointercancel", (event) => {
+          if (event.pointerId !== activePointerId) return;
+          tracking = false;
+          activePointerId = null;
+          release(false);
+        });
+      })();
+    </script>
+  </body>
+</html>

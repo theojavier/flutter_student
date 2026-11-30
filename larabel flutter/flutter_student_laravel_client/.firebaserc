@@ -1,0 +1,16 @@
+{
+  "projects": {
+    "student": "rd-final",
+    "default": "rd-final"
+  },
+  "targets": {
+    "rd-final": {
+      "hosting": {
+        "student": [
+          "student-099266"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}
