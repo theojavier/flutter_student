@@ -8,7 +8,7 @@ use App\Http\Middleware\AuthenticateApiToken;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(AuthenticateApiToken::class)->post('/functions/{name}', [FirebaseFunctionController::class, 'invoke'])
-    ->where('name', '[A-Za-z][A-Za-z0-9]*');
+    ->where('name', '[A-Za-z][A-Za-z0-9_]*');
 
 Route::middleware(AuthenticateApiToken::class)->prefix('student')->group(function (): void {
     Route::get('/profile', [StudentPortalController::class, 'profile']);

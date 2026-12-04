@@ -1482,7 +1482,7 @@ async function onResults(results) {
     results.multiFaceLandmarks.length > 0;
   clearFaceLossCountdown("Camera stopped or blocked");
   if (window.disableGazeDetection) return;
-  if (!YoloEye.isReady()) return; // wait for YOLO model to load
+  if (!YoloEye.isReady()) return; // wait for the local model or inference API
 
   const vw = videoElement.clientWidth, vh = videoElement.clientHeight;
   canvasElement.width = vw;

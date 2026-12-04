@@ -602,6 +602,9 @@
         transform: translate(-50%, -50%);
         pointer-events: none;
       }
+      #dot #ringArc {
+        transition: stroke-dashoffset 140ms linear;
+      }
 
       /*  Camera preview  */
       .cam-preview {
@@ -934,9 +937,11 @@
             <span>
               I agree to on-device face matching. The first successful check
               saves one private reference photo to my account; later checks
-              compare a temporary camera image without uploading it. The first
-              check sets my reference; it does not prove my official student
-              identity.
+              compare a temporary camera image without saving it as a reference.
+              When server inference is enabled, camera frames used for gaze
+              tracking are sent to the inference service and are not retained
+              there. The first check sets my reference; it does not prove my
+              official student identity.
             </span>
           </label>
           <button id="quickVerifyBegin" type="button" disabled>
@@ -985,6 +990,7 @@
       };
     </script>
     <script src="gaze-core.js"></script>
+    <script src="gaze-inference-api.js"></script>
     <script src="yolo-eye.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
     <script src="gaze-calibration.js"></script>

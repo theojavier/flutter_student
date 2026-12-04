@@ -187,6 +187,7 @@ const ORDER = [
   [GX[0], GY[1]], // edges
 ];
 const PLAN = ORDER.map((_, spot) => ({ spot }));
+const API_INFERENCE_MODE = window.GazeInferenceApi?.enabled() === true;
 
 // Wait for each dot's glide before collecting, then keep collecting through the full ring.
 const GLIDE_MS = 550;
@@ -194,11 +195,16 @@ const SETTLE = GLIDE_MS + 350;
 const RING_MS = IS_MOBILE ? 4000 : 2500;
 const EXTRA_MS = IS_MOBILE ? 4000 : 2000;
 const COLLECT_MIN = RING_MS;
-const COLLECT_MAX = RING_MS + EXTRA_MS;
+const COLLECT_MAX = API_INFERENCE_MODE ? 20000 : RING_MS + EXTRA_MS;
 const MOBILE_FIRST_DOT_EXTRA_MS = 4000;
+const MIN_SAMPLES = 7;
 const FRAMES_PER_AVG = 3;
-const TARGET_SAMPLES = IS_MOBILE ? 12 : 10,
-  MIN_SAMPLES = 5;
+const TARGET_SAMPLES = API_INFERENCE_MODE
+  ? MIN_SAMPLES
+  : IS_MOBILE
+    ? 12
+    : 10;
+const TARGET_FRAMES = TARGET_SAMPLES * FRAMES_PER_AVG;
 const SMOOTH_TAU_MS = 350,
   BLINK_EAR = IS_MOBILE ? 0.09 : 0.14;
 const HEAD_COMP_DELAY_MS = 450,
@@ -484,27 +490,18 @@ dot.insertAdjacentHTML(
   </svg>`,
 );
 const ringArc = document.getElementById("ringArc");
-let ringAnimation = null;
 
 function resetRing() {
-  ringAnimation?.cancel();
-  ringAnimation = null;
   ringArc.setAttribute("stroke-dashoffset", RING_C);
 }
 
-function startRingAnimation() {
-  ringAnimation?.cancel();
-  ringArc.setAttribute("stroke-dashoffset", RING_C);
-  ringAnimation = ringArc.animate(
-    [
-      { strokeDashoffset: RING_C },
-      { strokeDashoffset: 0 },
-    ],
-    {
-      duration: COLLECT_MIN,
-      easing: "linear",
-      fill: "forwards",
-    },
+function updateRingProgress() {
+  const collectedFrames =
+    cal.samples.length * FRAMES_PER_AVG + cal.frameBuf.length;
+  const progress = Math.min(1, collectedFrames / TARGET_FRAMES);
+  ringArc.setAttribute(
+    "stroke-dashoffset",
+    String(RING_C * (1 - progress)),
   );
 }
 
@@ -1175,6 +1172,8 @@ function finishCalibration() {
   const calibrationData = {
     version: GazeCore.VERSION,
     source: "yolo",
+    inferenceMode:
+      window.GazeInferenceApi?.enabled() === true ? "api" : "local",
     geometryOk: true,
     yoloCfg: YoloEye.exportCfg(),
     camera: { w: video.videoWidth, h: video.videoHeight },
@@ -1290,9 +1289,11 @@ const calibrationTimer = setInterval(() => {
   if (cal.phase === "settle" && t > SETTLE) {
     cal.phase = "collect";
     cal.t0 = performance.now();
-    startRingAnimation();
     cal.samples = [];
     cal.frameBuf = [];
+    updateRingProgress();
+    calMessage.textContent =
+      `Dot ${cal.i + 1}/${PLAN.length}: collecting eye readings (0/${TARGET_SAMPLES}). Keep looking at the dot and hold still.`;
   } else if (cal.phase === "collect") {
     const ringDone = t >= COLLECT_MIN;
     const enough = cal.samples.length >= TARGET_SAMPLES;
@@ -1324,7 +1325,7 @@ const calibrationTimer = setInterval(() => {
         return;
       }
 
-      // Keep each cleaned three-frame average as a separate training row.
+      // Keep each cleaned averaged reading as a separate training row.
       const cleaned = cleanSamples(cal.samples);
       for (const sample of cleaned) {
         cal.rows.push({
@@ -1395,6 +1396,8 @@ function isUsableCalibration(data) {
   return (
     !!data &&
     data.version === GazeCore.VERSION &&
+    (data.inferenceMode || "local") ===
+      (window.GazeInferenceApi?.enabled() === true ? "api" : "local") &&
     data.geometryOk === true &&
     data.modelQuad &&
     typeof data.modelQuad === "object" &&
@@ -2435,17 +2438,45 @@ function startTracking() {
       if (examSetupState === "verify") {
         setQuickVerifyStatus("Eye model ready. Loading the face mesh…");
       }
-      await fm.initialize();
-      if (trackingDisposed) {
-        await fm.close();
-        return;
+      const apiMode = window.GazeInferenceApi?.enabled() === true;
+      if (!apiMode) {
+        await fm.initialize();
+        if (trackingDisposed) {
+          await fm.close();
+          return;
+        }
       }
       startLabel.textContent = "Starting camera…";
       if (examSetupState === "verify") {
         setQuickVerifyStatus("Face mesh ready. Starting your camera…");
       }
+      let lastApiFaceRequestAt = 0;
+      let apiFailureShown = false;
       calibrationCamera = new Camera(video, {
         onFrame: async () => {
+          if (trackingDisposed) return;
+          if (apiMode) {
+            const now = performance.now();
+            if (now - lastApiFaceRequestAt < 100) return;
+            lastApiFaceRequestAt = now;
+            try {
+              const results = await window.GazeInferenceApi.detectFace(
+                faceInputCropper.prepare(video),
+              );
+              apiFailureShown = false;
+              await processFaceResults(results);
+            } catch (error) {
+              if (!apiFailureShown) {
+                console.error("Remote MediaPipe inference failed:", error);
+                apiFailureShown = true;
+              }
+              const message =
+                `Gaze inference API unavailable: ${error.message || "Check your connection."}`;
+              setupStatus.textContent = message;
+              quickVerifyStatus.textContent = message;
+            }
+            return;
+          }
           await fm.send({ image: faceInputCropper.prepare(video) });
         },
         facingMode: "user",
@@ -2605,7 +2636,7 @@ function drawFaceGuide() {
   ctx.restore();
 }
 
-fm.onResults(async (res) => {
+async function processFaceResults(res) {
   res = faceInputCropper.mapResults(res);
   if (trackingDisposed || busy || !YoloEye.ready) return;
   busy = true;
@@ -2692,9 +2723,12 @@ fm.onResults(async (res) => {
       }
       checkRealtimeMovement(s);
       cal.frameBuf.push({ ...s });
+      updateRingProgress();
       if (cal.frameBuf.length === FRAMES_PER_AVG) {
         cal.samples.push(avgFrames(cal.frameBuf));
         cal.frameBuf = [];
+        calMessage.textContent =
+          `Dot ${cal.i + 1}/${PLAN.length}: collecting eye readings (${cal.samples.length}/${TARGET_SAMPLES}). Keep looking at the dot and hold still.`;
       }
     }
   } catch (e) {
@@ -2702,6 +2736,10 @@ fm.onResults(async (res) => {
   } finally {
     busy = false;
   }
+}
+
+fm.onResults((res) => {
+  void processFaceResults(res);
 });
 
 if (examSetupMode) {

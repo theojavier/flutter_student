@@ -75,6 +75,8 @@ const YoloEye = (() => {
 
   let S = 128, J = null, eyeModel = null, LTensor = null, NHWC = false, V = null;
   let lastScore = 0, why = "", initPromise = null, error = null, info = "", usedAccel = "", lastGaze = null;
+  let apiMode = false, remoteReady = false;
+  const hasInferenceModel = () => (apiMode && remoteReady) || !!eyeModel;
 
   // (read by gaze-metrics.js) 
   const stats = { runs: 0, ok: 0, miss: 0, err: 0, recent: [], eye: { L: { tried: 0, found: 0, closed: 0, miss: 0 }, R: { tried: 0, found: 0, closed: 0, miss: 0 } } };
@@ -169,9 +171,39 @@ const YoloEye = (() => {
     S = J.imgsz || 128;
     cc.width = cc.height = S;
 
+    apiMode = window.GazeInferenceApi?.enabled() === true;
+    if (apiMode) {
+      if (typeof window.GazeInferenceApi?.getModelInfo !== "function") {
+        throw new Error("The shared gaze inference API client did not load.");
+      }
+      const modelInfo = await window.GazeInferenceApi.getModelInfo();
+      if (disposed) return;
+      const inputShape = Array.isArray(modelInfo?.inputShape)
+        ? modelInfo.inputShape.map(Number)
+        : [];
+      if (inputShape.length !== 4 || inputShape[0] !== 1) {
+        throw new Error("The gaze API returned an invalid YOLO input shape.");
+      }
+      NHWC = inputShape[3] === 3 && inputShape[1] !== 3;
+      const modelSize = NHWC ? inputShape[1] : inputShape[2];
+      if (
+        !Number.isInteger(modelSize) ||
+        modelSize < 1 ||
+        inputShape[NHWC ? 2 : 3] !== modelSize ||
+        (NHWC ? inputShape[3] : inputShape[1]) !== 3 ||
+        modelSize !== S
+      ) {
+        throw new Error("The gaze API YOLO input does not match the eye model metadata.");
+      }
+      remoteReady = true;
+      info = `Eye model inference API ready (${modelInfo.modelVersion || "YOLO"}).`;
+      return;
+    }
+
     await compile(cfg.accelerators);
     if (disposed || !eyeModel) return;
 
+    remoteReady = false;
     info = `Eye model loaded (${usedAccel}).`;
     try {
       const inS = shapeOf(eyeModel.getInputDetails?.()[0]);
@@ -250,6 +282,7 @@ const YoloEye = (() => {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    remoteReady = false;
     visibilityCacheAt = 0;
     visibilityCache = null;
     lastGaze = null;
@@ -302,23 +335,27 @@ const YoloEye = (() => {
   }
   let inferenceSeq = 0;
   async function infer(t, lab, M) {
-    if (!eyeModel) throw new GpuLost("model not available");
-
-    const inp = new LTensor(t, NHWC ? [1, S, S, 3] : [1, 3, S, S]);
-    let out, f;
-    try {
-      out = await eyeModel.run([inp]);
-      f = Float32Array.from(await out[0].data());
-    } catch (e) {
-      if (usedAccel === "webgpu" && isGpuLoss(e)) {
-        handleGpuLoss(e);
-        throw new GpuLost("GPU device lost");
+    let f;
+    if (apiMode && remoteReady) {
+      f = await window.GazeInferenceApi.inferYolo(t, S, NHWC);
+    } else {
+      if (!eyeModel) throw new GpuLost("model not available");
+      const inp = new LTensor(t, NHWC ? [1, S, S, 3] : [1, 3, S, S]);
+      let out;
+      try {
+        out = await eyeModel.run([inp]);
+        f = Float32Array.from(await out[0].data());
+      } catch (e) {
+        if (usedAccel === "webgpu" && isGpuLoss(e)) {
+          handleGpuLoss(e);
+          throw new GpuLost("GPU device lost");
+        }
+        if (usedAccel === "wasm") handleWasmFailure(e);
+        throw e;
+      } finally {
+        try { inp.delete(); } catch (_) {}
+        try { out && out.forEach((o) => o.delete()); } catch (_) {}
       }
-      if (usedAccel === "wasm") handleWasmFailure(e);
-      throw e;
-    } finally {
-      try { inp.delete(); } catch (_) {}
-      try { out && out.forEach((o) => o.delete()); } catch (_) {}
     }
     if (usedAccel === "wasm") wasmRecoveryAttempts = 0;
     if (recoveryAwaitingInference) {
@@ -604,7 +641,7 @@ const YoloEye = (() => {
       : cfg.inferenceIntervalMs;
     
     if (
-      eyeModel &&
+      hasInferenceModel() &&
       !recovering &&
       !failed &&
       !busy &&
@@ -646,7 +683,7 @@ const YoloEye = (() => {
   async function extractYolo(lm, W, H, video) {
     if (disposed) return null;
     if (recovering || failed) return null; // rebuilding (or dead): skip frames quietly
-    if (!eyeModel) return lastResult;
+    if (!hasInferenceModel()) return lastResult;
     if (busy) return lastResult;
 
     busy = true;
@@ -1011,8 +1048,8 @@ const YoloEye = (() => {
     get debugEnabled() { return DEBUG; },
     get stats() { return stats; },
     get lastGazeAt() { return lastGazeAt; },
-    get ready() { return !!eyeModel; },
-    isReady() { return !!eyeModel; }, 
+    get ready() { return remoteReady || !!eyeModel; },
+    isReady() { return remoteReady || !!eyeModel; },
     isBusy() { return busy; }, // YOLO is processing a frame (in fusion mode this does NOT block features)
     get error() { return error; },
     get info() { return info; },
@@ -1020,7 +1057,7 @@ const YoloEye = (() => {
     get lastGaze() { return lastGaze; },
     get fusion() { return { L: { ...fz.L }, R: { ...fz.R } }; }, // debug: learned bias per eye (eye-widths)
     get accelerator() { return usedAccel; },
-    get status() { return failed ? "failed" : recovering ? "recovering" : eyeModel ? "ok" : "loading"; },
+    get status() { return failed ? "failed" : recovering ? "recovering" : remoteReady || eyeModel ? "ok" : "loading"; },
     get gpuLosses() { return gpuLosses; },
   };
 })();

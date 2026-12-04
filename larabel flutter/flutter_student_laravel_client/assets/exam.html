@@ -10,6 +10,8 @@
         window.resolveExamGazeCalibrationReady = resolve;
       });
     </script>
+    <!-- Shared api_true switch for calibration and exam inference. -->
+    <script src="gaze-inference-api.js"></script>
 
     <script type="module">
       window.isPageReload =
@@ -140,6 +142,8 @@
         const required = ["ox", "oy", "yaw", "pitch", "roll", "cx", "cy", "scale", "sx", "sy"];
         return !!data &&
           data.version === gazeCalibrationVersion &&
+          (data.inferenceMode || "local") ===
+            (window.GazeInferenceApi?.enabled() === true ? "api" : "local") &&
           data.geometryOk === true &&
           data.modelQuad && typeof data.modelQuad === "object" &&
           data.modelLin && typeof data.modelLin === "object" &&
@@ -5501,10 +5505,35 @@
 
           // Load calibration to get camera resolution
           const calData = GazeCore.loadCalibration();
+          const apiMode = window.GazeInferenceApi?.enabled() === true;
+          let lastApiFaceRequestAt = 0;
+          let apiFailureShown = false;
 
           camera = new Camera(videoElement, {
             onFrame: async () => {
               if (trackingDisposed || window.submitting) return;
+              if (apiMode) {
+                const now = performance.now();
+                if (now - lastApiFaceRequestAt < 100) return;
+                lastApiFaceRequestAt = now;
+                try {
+                  const results = await window.GazeInferenceApi.detectFace(
+                    faceInputCropper.prepare(videoElement),
+                  );
+                  apiFailureShown = false;
+                  await onResults(faceInputCropper.mapResults(results));
+                } catch (error) {
+                  if (!apiFailureShown) {
+                    console.error("Remote MediaPipe inference failed:", error);
+                    apiFailureShown = true;
+                  }
+                  faceStatus.classList.remove("ok");
+                  faceStatus.classList.add("bad");
+                  faceText.textContent =
+                    `Gaze inference API unavailable: ${error.message || "Check your connection."}`;
+                }
+                return;
+              }
               await faceMesh.send({
                 image: faceInputCropper.prepare(videoElement),
               });

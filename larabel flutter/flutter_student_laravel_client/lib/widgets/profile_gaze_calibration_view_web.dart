@@ -4,6 +4,8 @@ import 'dart:math';
 import 'dart:html' as html;
 import 'dart:ui_web' as ui;
 import 'package:flutter/material.dart';
+import '../services/laravel_api_client.dart';
+import '../services/laravel_session.dart';
 
 class ProfileGazeCalibrationView extends StatefulWidget {
   final Future<dynamic> Function(String action, Map<String, dynamic> data)
@@ -111,6 +113,16 @@ class _ProfileGazeCalibrationViewState
         ..allow = 'camera; fullscreen';
       _activeFrame = iframe;
       iframe.onLoad.listen((_) {
+        final session = LaravelSessionStore.current.value;
+        if (session != null && session.accessToken.isNotEmpty) {
+          iframe.contentWindow?.postMessage({
+            'action': 'setLaravelSession',
+            'session': {
+              'accessToken': session.accessToken,
+              'apiBaseUrl': LaravelApiClient.instance.baseUrl,
+            },
+          }, html.window.location.origin);
+        }
         iframe.contentWindow?.postMessage({
           'action': 'setProfileCalibrationBaseline',
           'calibrationData': _pendingCalibration,

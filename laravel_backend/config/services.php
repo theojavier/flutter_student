@@ -35,4 +35,10 @@ return [
         ],
     ],
 
+    'gaze_inference' => [
+        'url' => env('GAZE_INFERENCE_URL'),
+        'api_key' => env('GAZE_INFERENCE_API_KEY'),
+        'timeout' => (int) env('GAZE_INFERENCE_TIMEOUT', 15),
+    ],
+
 ];

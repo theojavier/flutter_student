@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers\Functions;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 
 class GazeFunctionsController extends FunctionController
 {
@@ -15,6 +18,8 @@ class GazeFunctionsController extends FunctionController
     private const MAX_BATCH = 25;
 
     private const MAX_ROWS = 150;
+
+    private const MAX_INFERENCE_REQUESTS_PER_MINUTE = 2000;
 
     private const MIN_CALIBRATION_AGE_DAYS = 7;
 
@@ -27,8 +32,66 @@ class GazeFunctionsController extends FunctionController
             'getGazeCalibration' => $this->get($request, $data),
             'addGazeLearning' => $this->addLearning($request, $data),
             'getGazeCalibrationStatus' => $this->status($request),
+            'test_model_api_mediapipe_and_yolo' => $this->proxyInference($request, $data),
             default => response()->json(['error' => "Unsupported function: {$name}"], 501),
         };
+    }
+
+    private function proxyInference(Request $request, array $data): JsonResponse
+    {
+        $uid = $this->uid($request);
+        $rateLimitKey = "gaze-inference:{$uid}:{$request->ip()}";
+        if (RateLimiter::increment($rateLimitKey, 60) > self::MAX_INFERENCE_REQUESTS_PER_MINUTE) {
+            return response()->json(['error' => 'Gaze inference request limit exceeded.'], 429);
+        }
+
+        $operation = $data['operation'] ?? null;
+        if (! is_string($operation) || ! in_array($operation, ['info', 'face_mesh', 'yolo'], true)) {
+            return response()->json(['error' => 'Unsupported gaze inference operation.'], 422);
+        }
+
+        $payload = ['operation' => $operation];
+        if ($operation === 'face_mesh') {
+            $image = $data['image'] ?? null;
+            $decodedImage = is_string($image) ? base64_decode($image, true) : false;
+            if ($decodedImage === false || $decodedImage === '' || strlen($decodedImage) > 1_500_000) {
+                return response()->json(['error' => 'A valid camera image of at most 1.5 MB is required.'], 422);
+            }
+            $payload['image'] = $image;
+        } elseif ($operation === 'yolo') {
+            $imageGray = $data['imageGray'] ?? null;
+            $size = $data['size'] ?? null;
+            $decodedTensor = is_string($imageGray) ? base64_decode($imageGray, true) : false;
+            if ($size !== 128 || $decodedTensor === false || strlen($decodedTensor) !== 128 * 128) {
+                return response()->json(['error' => 'A 128 by 128 grayscale eye tensor is required.'], 422);
+            }
+            $payload['imageGray'] = $imageGray;
+            $payload['size'] = $size;
+        }
+
+        $url = trim((string) config('services.gaze_inference.url'));
+        $apiKey = trim((string) config('services.gaze_inference.api_key'));
+        if ($url === '' || $apiKey === '') {
+            return response()->json(['error' => 'Gaze inference service is not configured.'], 503);
+        }
+
+        try {
+            $serviceResponse = Http::withHeaders(['X-API-Key' => $apiKey])
+                ->connectTimeout(3)
+                ->timeout(min(60, max(1, (int) config('services.gaze_inference.timeout', 15))))
+                ->post(rtrim($url, '/').'/infer', $payload);
+        } catch (ConnectionException $exception) {
+            report($exception);
+
+            return response()->json(['error' => 'Gaze inference service is unavailable.'], 503);
+        }
+
+        $responseData = $serviceResponse->json();
+        if (! $serviceResponse->successful() || ! is_array($responseData)) {
+            return response()->json(['error' => 'Gaze inference service failed to process the request.'], 502);
+        }
+
+        return response()->json($responseData);
     }
 
     private function save(Request $request, array $data): JsonResponse
@@ -285,6 +348,8 @@ class GazeFunctionsController extends FunctionController
     {
         if (! is_array($calibration)
             || ($calibration['version'] ?? null) !== self::VERSION
+            || (array_key_exists('inferenceMode', $calibration)
+                && ! in_array($calibration['inferenceMode'], ['api', 'local'], true))
             || ($calibration['geometryOk'] ?? null) !== true
             || ! is_array($calibration['modelQuad'] ?? null)
             || ! is_array($calibration['modelLin'] ?? null)

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../services/laravel_api_client.dart';
+import '../services/laravel_session.dart';
+
 class GazeCalibrationView extends StatefulWidget {
   final String examId;
   final Future<dynamic> Function(String action, Map<String, dynamic> data)
@@ -36,14 +39,24 @@ class _GazeCalibrationViewState extends State<GazeCalibrationView> {
 
   @override
   Widget build(BuildContext context) {
+    final session = LaravelSessionStore.current.value;
     final setupScript = UserScript(
       source:
           "window.__gazeCalibrationSetup = { mode: 'exam', platform: 'mobile', examId: ${jsonEncode(widget.examId)} };",
       injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
     );
+    final sessionScript = UserScript(
+      source:
+          'window.__laravelSession = ${jsonEncode(session == null ? null : {'accessToken': session.accessToken, 'apiBaseUrl': LaravelApiClient.instance.baseUrl})};',
+      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+    );
     return InAppWebView(
       initialFile: 'assets/gaze-calibration.html',
-      initialUserScripts: UnmodifiableListView([_resetScript, setupScript]),
+      initialUserScripts: UnmodifiableListView([
+        _resetScript,
+        setupScript,
+        sessionScript,
+      ]),
       initialSettings: InAppWebViewSettings(
         javaScriptEnabled: true,
         transparentBackground: true,

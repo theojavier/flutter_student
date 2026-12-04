@@ -4,6 +4,8 @@ import 'dart:math';
 import 'dart:html' as html;
 import 'dart:ui_web' as ui;
 import 'package:flutter/material.dart';
+import '../services/laravel_api_client.dart';
+import '../services/laravel_session.dart';
 
 class GazeCalibrationView extends StatefulWidget {
   final String examId;
@@ -121,10 +123,23 @@ class _GazeCalibrationViewState extends State<GazeCalibrationView> {
         ..style.height = '100%'
         ..style.background = 'transparent'
         ..allow = 'camera; fullscreen';
+      iframe.onLoad.listen((_) => _sendLaravelSession(iframe));
       _activeFrame = iframe;
       return iframe;
     });
     _factoryRegistered = true;
+  }
+
+  void _sendLaravelSession(html.IFrameElement iframe) {
+    final session = LaravelSessionStore.current.value;
+    if (session == null || session.accessToken.isEmpty) return;
+    iframe.contentWindow?.postMessage({
+      'action': 'setLaravelSession',
+      'session': {
+        'accessToken': session.accessToken,
+        'apiBaseUrl': LaravelApiClient.instance.baseUrl,
+      },
+    }, html.window.location.origin);
   }
 
   @override

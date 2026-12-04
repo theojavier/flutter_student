@@ -4,9 +4,11 @@ namespace Tests\Feature;
 
 use App\Services\DocumentStore;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -14,6 +16,69 @@ use Tests\TestCase;
 class FirebaseFunctionsTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_named_gaze_inference_function_proxies_authenticated_requests(): void
+    {
+        Http::preventStrayRequests();
+        config([
+            'services.gaze_inference.url' => 'https://inference.example.test',
+            'services.gaze_inference.api_key' => 'internal-test-key',
+            'services.gaze_inference.timeout' => 10,
+        ]);
+        Http::fake([
+            'https://inference.example.test/infer' => Http::response([
+                'inputShape' => [1, 128, 128, 3],
+                'inputSize' => 128,
+                'inputLayout' => 'NHWC',
+                'outputShape' => [1, 1, 44],
+                'modelVersion' => 'test-model.tflite',
+            ]),
+        ]);
+        $token = $this->makeToken('gaze-api-student');
+
+        $this->withToken($token)->postJson('/api/functions/test_model_api_mediapipe_and_yolo', [
+            'data' => ['operation' => 'info'],
+        ])->assertOk()
+            ->assertJsonPath('inputLayout', 'NHWC')
+            ->assertJsonPath('modelVersion', 'test-model.tflite');
+
+        Http::assertSent(
+            fn (Request $request): bool => $request->url() === 'https://inference.example.test/infer' &&
+                $request->hasHeader('X-API-Key', 'internal-test-key') &&
+                $request['operation'] === 'info',
+        );
+    }
+
+    public function test_named_gaze_inference_function_rejects_unauthenticated_or_invalid_requests(): void
+    {
+        $this->postJson('/api/functions/test_model_api_mediapipe_and_yolo', [
+            'data' => ['operation' => 'info'],
+        ])->assertUnauthorized();
+
+        $token = $this->makeToken('gaze-api-invalid-student');
+        $this->withToken($token)->postJson('/api/functions/test_model_api_mediapipe_and_yolo', [
+            'data' => ['operation' => 'unknown'],
+        ])->assertUnprocessable();
+    }
+
+    public function test_named_gaze_inference_function_reports_an_unavailable_service(): void
+    {
+        Http::preventStrayRequests();
+        config([
+            'services.gaze_inference.url' => 'https://inference.example.test',
+            'services.gaze_inference.api_key' => 'internal-test-key',
+            'services.gaze_inference.timeout' => 10,
+        ]);
+        Http::fake([
+            'https://inference.example.test/infer' => Http::failedConnection(),
+        ]);
+        $token = $this->makeToken('gaze-api-offline-student');
+
+        $this->withToken($token)->postJson('/api/functions/test_model_api_mediapipe_and_yolo', [
+            'data' => ['operation' => 'info'],
+        ])->assertStatus(503)
+            ->assertJsonPath('error', 'Gaze inference service is unavailable.');
+    }
 
     public function test_student_login_returns_a_hashed_server_side_bearer_token(): void
     {
@@ -56,6 +121,7 @@ class FirebaseFunctionsTest extends TestCase
         $token = $this->makeToken('student-1');
         $calibration = [
             'version' => 4,
+            'inferenceMode' => 'api',
             'geometryOk' => true,
             'headBase' => ['yaw' => 0.1, 'pitch' => 0.2, 'roll' => -0.1],
             'modelQuad' => ['a' => 1],

@@ -43,6 +43,7 @@ class FirebaseFunctionController extends Controller
         'getGazeCalibration',
         'addGazeLearning',
         'getGazeCalibrationStatus',
+        'test_model_api_mediapipe_and_yolo',
     ];
 
     private const PROCTOR_FUNCTIONS = [

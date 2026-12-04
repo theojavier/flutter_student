@@ -90,6 +90,7 @@ flutter:
     - assets/image/
     - assets/exam.html
     - assets/gaze-calibration.html
+    - assets/gaze-inference-api.js
     - assets/yolo-eye.js
     - assets/gaze-core.js
     - assets/gaze-calibration.js
