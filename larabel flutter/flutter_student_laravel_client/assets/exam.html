@@ -5206,17 +5206,14 @@
     <script src="exam-gaze-block.js"></script>
     <script src="gaze-metrics.js"></script>
     <script>
-      const GATE_CONFIG = window.examGazeGateConfig || {
-        durationMs: 5000,
-        stageMs: 5000,
-        instructions: [],
-      };
-      const GATE_DELAY_MS = GATE_CONFIG.durationMs;
+      const GATE_DELAY_MS = 5000;
       const GATE_DEFAULT_TEXT =
         "Look at the recording icon and keep your face steady to start your exam.";
       let gateTimer = null;
       let gateDeadline = 0;
       let gateOpening = false;
+      let gateCountdownGeneration = 0;
+      window.examGateGazeValid = false;
       window.gazeCalibrationReadyForExam = false;
 
       const MIN_FIT = 0.75;
@@ -5298,11 +5295,16 @@
       }
 
       async function openExamFromGate() {
+        if (!window.examGateGazeValid) {
+          cancelGateCountdown();
+          return;
+        }
         if (
           gateOpening ||
           window.examStarted ||
           !window.gazeCalibrationReadyForExam
         ) return;
+        const openingGeneration = gateCountdownGeneration;
         gateOpening = true;
         if (gateTimer !== null) {
           clearInterval(gateTimer);
@@ -5314,9 +5316,10 @@
           console.warn("Could not restore saved gate gaze samples:", err);
         }
         if (
+          openingGeneration !== gateCountdownGeneration ||
+          !window.examGateGazeValid ||
           window.examStarted ||
           !window.gazeCalibrationReadyForExam ||
-          !verified ||
           gateDeadline === 0
         ) {
           window.resetExamGateLearning?.();
@@ -5359,24 +5362,17 @@
       function startGateCountdown() {
         if (
           gateTimer !== null ||
+          gateOpening ||
           window.examStarted ||
-          !window.gazeCalibrationReadyForExam
+          !window.gazeCalibrationReadyForExam ||
+          !window.examGateGazeValid
         ) return;
 
+        gateCountdownGeneration++;
         window.beginExamGateLearning?.();
         gateDeadline = Date.now() + GATE_DELAY_MS;
         const message = document.querySelector("#examContentGate p");
         const renderCountdown = () => {
-          const elapsedMs = Math.max(
-            0,
-            GATE_DELAY_MS - (gateDeadline - Date.now()),
-          );
-          const stageIndex = Math.min(
-            GATE_CONFIG.instructions.length - 1,
-            Math.floor(elapsedMs / GATE_CONFIG.stageMs),
-          );
-          const instruction =
-            stageIndex >= 0 ? GATE_CONFIG.instructions[stageIndex] : "";
           const secondsLeft = Math.max(
             0,
             Math.ceil((gateDeadline - Date.now()) / 1000),
@@ -5384,7 +5380,7 @@
           if (message) {
             message.textContent =
               secondsLeft > 0
-                ? `Face verified. ${instruction} Exam starts in ${secondsLeft}s.`
+                ? `Keep looking at the recording icon. Exam starts in ${secondsLeft}s.`
                 : GATE_DEFAULT_TEXT;
           }
           if (secondsLeft === 0) openExamFromGate();
@@ -5397,6 +5393,7 @@
       }
 
       function cancelGateCountdown() {
+        gateCountdownGeneration++;
         if (gateTimer !== null) clearInterval(gateTimer);
         gateTimer = null;
         gateDeadline = 0;
@@ -5404,6 +5401,18 @@
         const message = document.querySelector("#examContentGate p");
         if (message) message.textContent = GATE_DEFAULT_TEXT;
       }
+
+      window.updateExamGateGaze = (valid) => {
+        window.examGateGazeValid = valid === true;
+        if (window.examStarted) return;
+        if (!window.examGateGazeValid) {
+          if (gateTimer !== null || gateDeadline !== 0) {
+            cancelGateCountdown();
+          }
+          return;
+        }
+        if (window.gazeCalibrationReadyForExam) startGateCountdown();
+      };
 
       function setVerification(ok, reason) {
         const now = Date.now();
@@ -5433,17 +5442,13 @@
           }
           return;
         }
-        if (!window.examStarted) {
-          if (verified && window.gazeCalibrationReadyForExam) {
-            startGateCountdown();
-          } else if (verified) {
-            cancelGateCountdown();
-            if (faceText.textContent !== "Loading your saved gaze calibration…") {
-              faceText.textContent = "Loading your saved gaze calibration…";
-            }
-          } else {
-            cancelGateCountdown();
-          }
+        if (
+          !window.examStarted &&
+          verified &&
+          !window.gazeCalibrationReadyForExam &&
+          faceText.textContent !== "Loading your saved gaze calibration…"
+        ) {
+          faceText.textContent = "Loading your saved gaze calibration…";
         }
       }
 

@@ -93,7 +93,6 @@ flutter:
     - assets/gaze-core.js
     - assets/gaze-calibration.js
     - assets/exam-gaze-block.js
-    - assets/inference-worker.js
     - assets/model_1024/best_int8_640.tflite
     - assets/model_1024/best_fp32_640.tflite
     - assets/model_1024/best_w8a32_640.tflite

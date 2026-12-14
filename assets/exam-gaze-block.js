@@ -283,11 +283,11 @@ function stabilizeY(now, y, rect) {
 const biasX = GAZE_BIAS_X * window.innerWidth;
 const biasY = 0;
 
-const GATE_SKIP_MS = 700;
+const GATE_SKIP_MS = 200;
 const GATE_MIN_FRAMES = 8;
 const GATE_MAX_SPREAD = 120;
 const GATE_MAX_FRAME_GAP_MS = 750;
-const GATE_STAGE_MS = 3000;
+const GATE_STAGE_MS = 1000;
 const GATE_STAGES = [
   {
     name: "center",
@@ -812,7 +812,29 @@ function getGazeRect(now) {
   const element = document.getElementById(started ? "examCard" : "examGate");
   if (!element) return null;
 
-  let rect = element.getBoundingClientRect();
+  let rect;
+  if (!started) {
+    const gate = document.getElementById("examGate");
+    const card = document.getElementById("examCard");
+    if (!gate || !card) return null;
+
+    const previousGateDisplay = gate.style.display;
+    const previousCardDisplay = card.style.display;
+    const previousCardVisibility = card.style.visibility;
+    // Measure the question card in its visible layout while keeping it hidden.
+    gate.style.display = "none";
+    card.style.display = "flex";
+    card.style.visibility = "hidden";
+    try {
+      rect = card.getBoundingClientRect();
+    } finally {
+      gate.style.display = previousGateDisplay;
+      card.style.display = previousCardDisplay;
+      card.style.visibility = previousCardVisibility;
+    }
+  } else {
+    rect = element.getBoundingClientRect();
+  }
   if (started) {
     const control = document.getElementById("nextQuestion");
     const controlRect = control?.getBoundingClientRect();
@@ -1231,6 +1253,7 @@ function startFaceLossCountdown(reason) {
 
 // Camera stopped / frozen / ended / muted.
 function cameraLost(reason) {
+  window.updateExamGateGaze?.(false);
   setVerification(false, reason);
   examCard.classList.add("alert");
   gazeBubble.classList.add("alert");
@@ -1398,6 +1421,7 @@ setInterval(() => {
 
   if (!window.examStarted) {
     // Gate: make sure a frozen camera can't keep a stale "verified" countdown running.
+    window.updateExamGateGaze?.(false);
     setVerification(false, "Camera stopped or blocked");
     return;
   }
@@ -1604,6 +1628,7 @@ async function onResults(results) {
     if (!eyeVisibilityBadSince) eyeVisibilityBadSince = failedAt;
     examCard.classList.add("alert");
     gazeBubble.classList.add("alert");
+    window.updateExamGateGaze?.(false);
     setVerification(false, reason);
     if (
       (window.examStarted &&
@@ -1794,6 +1819,11 @@ async function onResults(results) {
     bubbleX < rect.right &&
     bubbleY > rect.top &&
     bubbleY < rect.bottom;
+  const gateCenterDotInside =
+    bubbleX >= rect.left &&
+    bubbleX <= rect.right &&
+    bubbleY >= rect.top &&
+    bubbleY <= rect.bottom;
   // extreme head turn/tilt: the iris landmarks are unreliable there, so judge by pose
   const headOk =
     Math.abs(f.yaw - headBase.yaw) < HEAD_LIMIT_RAD &&
@@ -1812,6 +1842,7 @@ async function onResults(results) {
     window.awayStartedAt = 0;
   }
   if (!window.examStarted) {
+    window.updateExamGateGaze?.(gateCenterDotInside);
     const target = gateTarget();
     if (target && gazeOk && gateCaptureStartedAt !== null)
       gateRecord(tNow, estimateX, estimateY, target, f);

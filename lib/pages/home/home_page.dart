@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter, PointMode;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -541,82 +543,196 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _cloud({
+    required double left,
+    required double top,
+    required double width,
+    required double height,
+    double angle = 0,
+    double sigma = 16,
+    double opacity = .92,
+  }) {
+    return Positioned(
+      left: left,
+      top: top,
+      child: Transform.rotate(
+        angle: angle,
+        child: ImageFiltered(
+          imageFilter: ImageFilter.blur(
+            sigmaX: sigma,
+            sigmaY: sigma * .8,
+            tileMode: TileMode.decal,
+          ),
+          child: Container(
+            width: width,
+            height: height,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: opacity),
+              borderRadius: BorderRadius.circular(height),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _heroArt(bool wide) {
     return Container(
-      color: _ink,
-
-      padding: const EdgeInsets.all(22),
-
       constraints: BoxConstraints(minHeight: wide ? 300 : 240),
-
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Text(
-                "FOTS / STUDENT SPACE",
-                style: _monoStyle(10, color: Colors.white70),
-              ),
-
-              const Spacer(),
-
-              Text("[ LIVE ]", style: _monoStyle(10, color: Colors.white70)),
-            ],
-          ),
-
-          const SizedBox(height: 14),
-
-          const Divider(height: 1, color: Color(0xFF3A3C44)),
-
-          SizedBox(height: wide ? 65 : 35),
-
-          Align(
-            alignment: Alignment.centerRight,
-
-            child: Transform.rotate(
-              angle: .08,
-
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-
-                color: _accent,
-
-                child: Text(
-                  "FACE ON\nTHE SCREEN.",
-                  style: _display(wide ? 27 : 22, color: Colors.white, h: 1.05),
+      color: const Color(0xFF00C95F),
+      child: ClipRect(
+        child: Stack(
+          children: [
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF00C45C), Color(0xFF00CF68)],
+                  ),
                 ),
               ),
             ),
-          ),
-
-          SizedBox(height: wide ? 65 : 35),
-
-          const Divider(height: 1, color: Color(0xFF3A3C44)),
-
-          const SizedBox(height: 14),
-
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-
-            children: [
-              Text(
-                "FOCUS.",
-                style: _display(wide ? 42 : 36, color: Colors.white, h: .9),
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final height = constraints.maxHeight;
+                  return Stack(
+                    clipBehavior: Clip.hardEdge,
+                    children: [
+                      _cloud(
+                        left: -.10 * width,
+                        top: .10 * height,
+                        width: .58 * width,
+                        height: .07 * height,
+                        angle: -.05,
+                      ),
+                      _cloud(
+                        left: .62 * width,
+                        top: .02 * height,
+                        width: .50 * width,
+                        height: .06 * height,
+                        angle: -.08,
+                        opacity: .8,
+                      ),
+                      _cloud(
+                        left: 0,
+                        top: .36 * height,
+                        width: .30 * width,
+                        height: .13 * height,
+                        angle: -.25,
+                        sigma: 18,
+                      ),
+                      _cloud(
+                        left: .58 * width,
+                        top: .40 * height,
+                        width: .40 * width,
+                        height: .09 * height,
+                        angle: -.35,
+                        opacity: .85,
+                      ),
+                      _cloud(
+                        left: -.05 * width,
+                        top: .66 * height,
+                        width: .50 * width,
+                        height: .08 * height,
+                        angle: -.12,
+                        opacity: .75,
+                      ),
+                      _cloud(
+                        left: .52 * width,
+                        top: .74 * height,
+                        width: .58 * width,
+                        height: .09 * height,
+                        angle: -.10,
+                        opacity: .8,
+                      ),
+                      _cloud(
+                        left: .02 * width,
+                        top: .90 * height,
+                        width: .35 * width,
+                        height: .06 * height,
+                        angle: -.05,
+                        opacity: .6,
+                      ),
+                    ],
+                  );
+                },
               ),
-
-              const Spacer(),
-
-              Text(
-                "WITHOUT\nDISTRACTIONS.",
-                textAlign: TextAlign.right,
-                style: _monoStyle(9, color: Colors.white70),
+            ),
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(painter: _GrainPainter()),
+                ),
               ),
-            ],
-          ),
-        ],
+            ),
+            Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        "FOTS / STUDENT SPACE",
+                        style: _monoStyle(10, color: const Color(0xDD09291D)),
+                      ),
+                      const Spacer(),
+                      Text(
+                        "[ LIVE ]",
+                        style: _monoStyle(10, color: const Color(0xDD09291D)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Divider(height: 1, color: Color(0x6607291D)),
+                  SizedBox(height: wide ? 65 : 35),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Transform.rotate(
+                      angle: .08,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        color: _ink,
+                        child: Text(
+                          "FACE ON\nTHE SCREEN.",
+                          style: _display(
+                            wide ? 27 : 22,
+                            color: Colors.white,
+                            h: 1.05,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: wide ? 65 : 35),
+                  const Divider(height: 1, color: Color(0x6607291D)),
+                  const SizedBox(height: 14),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        "FOCUS.",
+                        style: _display(wide ? 42 : 36, color: _ink, h: .9),
+                      ),
+                      const Spacer(),
+                      Text(
+                        "WITHOUT\nDISTRACTIONS.",
+                        textAlign: TextAlign.right,
+                        style: _monoStyle(9, color: const Color(0xDD09291D)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1561,4 +1677,42 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
+}
+
+class _GrainPainter extends CustomPainter {
+  const _GrainPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final random = math.Random(42);
+    final count = (size.width * size.height / 14).clamp(2000, 20000).toInt();
+    final light = <Offset>[];
+    final dark = <Offset>[];
+
+    for (var i = 0; i < count; i++) {
+      final point = Offset(
+        random.nextDouble() * size.width,
+        random.nextDouble() * size.height,
+      );
+      (i.isEven ? light : dark).add(point);
+    }
+
+    canvas.drawPoints(
+      PointMode.points,
+      light,
+      Paint()
+        ..color = Colors.white.withValues(alpha: .22)
+        ..strokeWidth = 1.3,
+    );
+    canvas.drawPoints(
+      PointMode.points,
+      dark,
+      Paint()
+        ..color = Colors.black.withValues(alpha: .10)
+        ..strokeWidth = 1.3,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
