@@ -99,7 +99,8 @@ const GazeCore = (() => {
     const l = eyeOffset(lm, L_EYE, W, H);
     const head = headFeatures(lm, W, H);
     return {
-      ear: Math.min(r.ear, l.ear),
+      // One unreliable eye should not make an open eye look closed.
+      ear: Math.max(r.ear, l.ear),
       ox: (r.ox + l.ox) / 2 - EYE_PER_RAD * head.yaw,
       oy: (r.oy + l.oy) / 2 - EYE_PER_RAD * head.pitch,
       ...head,

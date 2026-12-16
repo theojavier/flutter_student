@@ -501,11 +501,16 @@ const YoloEye = (() => {
       if (ready.length < 2 && now - warmSince < cfg.fuseWarmMaxMs) return null;
       warmed = true;
     }
+    const qualityByEye = new Map((lastGaze?.per || []).map((eye) => [eye.lab, eye.q]));
     let sx = 0, sy = 0, sp = 0, sw = 0;
     for (const lab of ready) {
       const f = fz[lab];
+      const quality = qualityByEye.get(lab);
+      if (!Number.isFinite(quality) || quality < cfg.fuseMinQ) continue;
       const g = mpGeom(lab, lm, W, H);
-      const wt = clamp((earOf(lab, lm, W, H) - cfg.blinkEar) / 0.10, 0.05, 1);
+      const openWeight = clamp((earOf(lab, lm, W, H) - cfg.blinkEar) / 0.10, 0.05, 1);
+      const qualityWeight = clamp(quality, 0, 1) ** 2;
+      const wt = openWeight * qualityWeight;
       sx += wt * (g.ox + f.bx);
       sy += wt * (g.oy + f.by);
       sp += wt * g.w;
@@ -892,18 +897,17 @@ const YoloEye = (() => {
     const eyes = lastGaze?.per || [];
     const byLabel = new Map(eyes.map((eye) => [eye.lab, eye]));
     const measuredEyes = ["L", "R"].map((lab) => byLabel.get(lab));
-    if (
-      measuredEyes.some(
-        (eye) =>
-          !eye ||
-          !Number.isFinite(eye.q) ||
-          eye.q < 0.35 ||
-          !Number.isFinite(eye.r?.score) ||
-          eye.r.score < 0.15 ||
-          !Number.isFinite(eye.r?.ear) ||
-          eye.r.ear < cfg.blinkEar,
-      )
-    ) {
+    const usableEyes = measuredEyes.filter(
+      (eye) =>
+        eye &&
+        Number.isFinite(eye.q) &&
+        eye.q >= cfg.fuseMinQ &&
+        Number.isFinite(eye.r?.score) &&
+        eye.r.score >= 0.15 &&
+        Number.isFinite(eye.r?.ear) &&
+        eye.r.ear >= cfg.blinkEar,
+    );
+    if (!usableEyes.length) {
       visibilityCache = {
         visible: false,
         reason: "Both eyes are not clearly detected. Keep them open and unobstructed.",
@@ -941,9 +945,8 @@ const YoloEye = (() => {
         visibilityCanvas.width = W;
         visibilityCanvas.height = H;
       }
-      const measurements = measuredEyes.map((eye, index) => {
-        const [cornerA, cornerB, lidUpper, lidLower] =
-          EYES[index === 0 ? "L" : "R"];
+      const measurements = usableEyes.map((eye) => {
+        const [cornerA, cornerB, lidUpper, lidLower] = EYES[eye.lab];
         const point = (id) => ({
           x: lm[id].x * W,
           y: lm[id].y * H,
@@ -1017,8 +1020,8 @@ const YoloEye = (() => {
         };
       });
 
-      const imageVisible = measurements.every(
-        (eye) => eye && eye.mean >= 32 && eye.contrast >= 14,
+      const imageVisible = measurements.some(
+        (eye) => eye && eye.mean >= 20 && eye.contrast >= 8,
       );
       visibilityCache = imageVisible
         ? { visible: true, reason: null, eyes: measurements }

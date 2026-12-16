@@ -27,6 +27,7 @@ function drawFaceMesh(ctx, landmarks, width, height) {
 const BLINK_EAR = 0.11; // Match YoloEye.cfg.blinkEar to prevent freeze-then-jump
 const MOBILE_FILTER = window.__examIsMobilePlatform === true;
 const AWAY_MS = MOBILE_FILTER ? 5000 : 3000;
+const AWAY_RECOVERY_RATE = 2;
 const HEAD_LIMIT_RAD = 0.7; 
 
 const BLINK_MAX_MS = 1500; 
@@ -175,7 +176,7 @@ let lastJitterLogAt = 0;
 const earHist = [];
 let lastBlinkishAt = -1e9;
 let lastGazeT = performance.now();
-let awayMs = 0;       // leaky "time spent outside": jitter in and out cancels, real looking away builds up
+let awayMs = 0;       // time outside the card, replenished by on-card gaze
 const Y_BLIP_PX = 140;       // was 90
 const Y_CONFIRM_FRAMES = 2;
 const Y_STILL_WINDOW_MS = 700;
@@ -1850,16 +1851,16 @@ async function onResults(results) {
     learnFromGate(tNow);
   }
  
-  // Reset immediately when gaze is valid inside the exam card.
+  // On-card gaze replenishes the away allowance at twice the rate it is spent.
   const dtG = Math.min(tNow - lastGazeT, 200);
   lastGazeT = tNow;
-  // Previous gradual reset behavior:
-  // awayMs = gazeOk || mobileTouchGrace
-  //   ? Math.max(0, awayMs - dtG * AWAY_DECAY)
-  //   : Math.min(awayMs + dtG, AWAY_MS * 1.6);
-  awayMs = gazeOk || mobileTouchGrace
-    ? 0
-    : Math.min(awayMs + dtG, AWAY_MS * 1.6);
+  if (mobileTouchGrace) {
+    awayMs = 0;
+  } else if (gazeOk) {
+    awayMs = Math.max(0, awayMs - dtG * AWAY_RECOVERY_RATE);
+  } else {
+    awayMs = Math.min(awayMs + dtG, AWAY_MS * 1.6);
+  }
   window.GazeMetrics?.onState(gazeOk, awayMs);
  
   if (awayMs >= AWAY_MS) {

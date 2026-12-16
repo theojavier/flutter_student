@@ -1,5 +1,5 @@
 // Shared by the calibration and exam pages. Set false to use the local models.
-window.api_true = false;
+window.api_true = true;
 
 window.GazeInferenceApi = (() => {
   const functionPath = "/api/functions/test_model_api_mediapipe_and_yolo";
