@@ -25,9 +25,7 @@ class _ProfilePageState extends State<ProfilePage> {
   static const Color _green = Color(0xFF087B4F);
   static const Color _line = Color(0xFFDFE2DF);
   static const Color _softGreen = Color(0xFFDCF2E5);
-  static const Color _warn = Color(0xFFB88826);
 
-  String? _userId;
   Uint8List? _profileImageBytes;
   Map<String, dynamic>? _userData;
   String? _latestClassYearBlock;
@@ -86,7 +84,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
       if (!mounted) return;
       setState(() {
-        _userId = storedUserId;
         _profileImageBytes = null;
         _userData = data;
         _latestClassYearBlock = classInfo.$1;

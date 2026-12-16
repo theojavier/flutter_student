@@ -23,9 +23,7 @@ class _ProfilePageState extends State<ProfilePage> {
   static const Color _green = Color(0xFF087B4F);
   static const Color _line = Color(0xFFDFE2DF);
   static const Color _softGreen = Color(0xFFDCF2E5);
-  static const Color _warn = Color(0xFFB88826); // Orange for warnings
 
-  String? _userId;
   Map<String, dynamic>? _userData;
   String? _latestClassYearBlock;
   String? _latestClassAcademicYear;
@@ -73,7 +71,6 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!mounted) return;
       if (!snapshot.exists) {
         setState(() {
-          _userId = storedUserId;
           _error = 'Profile not found.';
           _loading = false;
         });
@@ -84,7 +81,6 @@ class _ProfilePageState extends State<ProfilePage> {
       final classYearBlock = await _fetchLatestClassYearBlock(data);
       if (!mounted) return;
       setState(() {
-        _userId = storedUserId;
         _userData = data;
         _latestClassYearBlock = classYearBlock;
         _loading = false;
@@ -793,22 +789,6 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
       ],
     );
-  }
-
-  bool _hasCurrentDeviceCalibration() {
-    if (_loadingCalibrationStatus || _calibrationStatus == null) {
-      return false;
-    }
-
-    // Check both PC and mobile platforms for any calibration data
-    for (final platform in ['pc', 'mobile']) {
-      final statusData = decodeStringKeyedMap(_calibrationStatus?[platform]);
-      if (statusData?['calibrated'] == true) {
-        return true;
-      }
-    }
-
-    return false;
   }
 
   Widget _readOnlyField(String label, String value, IconData icon) {

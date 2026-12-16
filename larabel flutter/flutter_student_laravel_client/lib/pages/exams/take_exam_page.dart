@@ -36,7 +36,6 @@ class _TakeExamPageState extends State<TakeExamPage>
   // Shared theme palette (same as ProfilePage / HomePage / ExamListPage)
   static const Color _bgColor = Color(0xFFF7F8F6);
   static const Color _headerColor = Color(0xFF111217);
-  static const Color _headerColorLight = Color(0xFF202127);
   static const Color _cardColor = Color(0xFFFFFFFF);
   static const Color _textColor = Color(0xFF17181D);
   static const Color _mutedTextColor = Color(0xFF777B80);
@@ -343,110 +342,6 @@ class _TakeExamPageState extends State<TakeExamPage>
     );
 
     _dialogOpen = false;
-  }
-
-  // Single "ready" popup that frames BOTH permissions
-
-  Future<bool> _showReadyDialog() async {
-    if (!mounted) return false;
-    final proceed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 380),
-            padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-            decoration: BoxDecoration(
-              color: _cardColor,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: _accentColor.withOpacity(0.45)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.4),
-                  blurRadius: 24,
-                  offset: const Offset(0, 10),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: _accentColor.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: _accentColor.withOpacity(0.4)),
-                  ),
-                  child: const Icon(
-                    Icons.shield_outlined,
-                    size: 30,
-                    color: _accentColor,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  "Before you begin",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: _textColor,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  "This exam needs two things from your browser:\n\n"
-                  "•  Full screen sharing (your ENTIRE screen, not a window or tab)\n"
-                  "•  Camera access, for a quick look-at-the-camera check\n\n"
-                  "You'll see two browser prompts next — please allow both.\n\n"
-                  "During gaze setup, keep your full face centered in the camera preview and follow the on-screen prompts.",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: _mutedTextColor,
-                    fontSize: 13.5,
-                    height: 1.4,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  height: 44,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.of(ctx).pop(true),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _accentColor,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      textStyle: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    child: const Text("Continue"),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text(
-                    "Cancel",
-                    style: TextStyle(color: _mutedTextColor),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-    return proceed ?? false;
   }
 
   // Screen share (whole screen only)
@@ -1416,25 +1311,6 @@ class _TakeExamPageState extends State<TakeExamPage>
     );
   }
 
-  Widget _tag(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.25),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white70,
-          fontSize: 9,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.0,
-        ),
-      ),
-    );
-  }
-
   Widget _statusChip(String status) {
     final s = status.toLowerCase();
     final Color color = s == "completed"
@@ -1463,31 +1339,6 @@ class _TakeExamPageState extends State<TakeExamPage>
           fontWeight: FontWeight.bold,
         ),
       ),
-    );
-  }
-
-  Widget _doubleBorder({
-    required Color color,
-    required double innerRadius,
-    required Widget child,
-    bool shadow = false,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(innerRadius + 3),
-        border: Border.all(color: color, width: 1.5),
-        boxShadow: shadow
-            ? [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.10),
-                  blurRadius: 14,
-                  offset: const Offset(0, 6),
-                ),
-              ]
-            : null,
-      ),
-      child: child,
     );
   }
 

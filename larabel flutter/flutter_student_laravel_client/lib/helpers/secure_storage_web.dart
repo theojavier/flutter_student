@@ -1,9 +1,6 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:html' as html;
 
 class SecureStorageHelper {
-  static const _storage = FlutterSecureStorage();
-
   static Future<void> write(String key, String value) async {
     html.window.localStorage[key] = value;
   }

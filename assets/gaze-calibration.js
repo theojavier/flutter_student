@@ -33,6 +33,10 @@ const quickVerifyScreen = $("quickVerifyScreen");
 const quickVerifyStatus = $("quickVerifyStatus");
 const quickVerifyBegin = $("quickVerifyBegin");
 const quickVerifyBeginLabel = $("quickVerifyBeginLabel");
+const identityFailureOverlay = $("identityFailureOverlay");
+const identityFailureTitle = $("identityFailureTitle");
+const identityFailureMessage = $("identityFailureMessage");
+const identityFailureRetry = $("identityFailureRetry");
 const faceConsentCheckbox = $("faceConsent");
 const setupParams = new URLSearchParams(location.search);
 const examSetupMode = setupParams.get("exam") === "1";
@@ -1516,9 +1520,12 @@ function showExamSetupError(message, { canCheckAgain = true } = {}) {
   startLabel.textContent = canCheckAgain
     ? "Check calibration again"
     : "Start calibration again";
+  updateCalibrationStartButton();
 }
 
 function showQuickVerification() {
+  identityFailureOverlay.classList.remove("visible");
+  quickVerifyScreen.removeAttribute("aria-hidden");
   examSetupState = "verify";
   setSetupView("verify");
   document.documentElement.classList.remove("exam-setup-checking");
@@ -1848,15 +1855,22 @@ function retryFaceVerification(message) {
   quickVerifyYawSamples = [];
   quickVerifyEyeSamples = [];
   document.body.classList.remove("quick-verifying");
-  setQuickVerifyStatus(message);
-  quickVerifyBegin.disabled =
-    !faceRecognitionReady ||
-    !faceConsentCheckbox.checked ||
-    !currentFaceGuideInside;
-  quickVerifyBeginLabel.textContent = "Try identity check again";
+  examSetupState = "verify";
+  quickVerifyStatus.textContent =
+    "Adjust the camera conditions listed here, then select Start face verification to try again.";
+  identityFailureTitle.textContent = message.includes("did not match")
+    ? "This face doesn't match the saved reference"
+    : "We couldn't verify your face";
+  identityFailureMessage.textContent = message;
+  quickVerifyScreen.setAttribute("aria-hidden", "true");
+  identityFailureOverlay.classList.add("visible");
+  updateCalibrationStartButton();
+  identityFailureRetry.focus();
 }
 
 function continueWithCalibration(message) {
+  identityFailureOverlay.classList.remove("visible");
+  quickVerifyScreen.removeAttribute("aria-hidden");
   examSetupState = "calibrating";
   setSetupView("calibrate");
   document.documentElement.classList.remove("exam-setup-checking");
@@ -2272,6 +2286,12 @@ quickVerifyBegin.addEventListener("click", () => {
     return;
   }
   startQuickVerification();
+});
+identityFailureRetry.addEventListener("click", () => {
+  identityFailureOverlay.classList.remove("visible");
+  quickVerifyScreen.removeAttribute("aria-hidden");
+  updateCalibrationStartButton();
+  quickVerifyBegin.focus();
 });
 faceConsentCheckbox.addEventListener(
   "change",

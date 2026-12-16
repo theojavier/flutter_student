@@ -29,9 +29,7 @@ class _NavHeaderState extends State<NavHeader> with TickerProviderStateMixin {
 
   static const Color _headerColor = Color(0xFF0F2B45);
   static const Color _headerColorLight = Color(0xFF17456F);
-  static const Color _cardColor = Color(0xFF0F3B61);
   static const Color _textColor = Color(0xFFE6F0F8);
-  static const Color _mutedTextColor = Color(0xFF9FB0C3);
   static const Color _accentColor = Color(0xFF3D8BFF);
 
   void _toggle() => setState(() => _expanded = !_expanded);

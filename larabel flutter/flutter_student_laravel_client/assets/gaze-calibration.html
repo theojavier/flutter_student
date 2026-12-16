@@ -126,6 +126,41 @@
       #quickVerifyScreen.visible {
         display: flex;
       }
+      #identityFailureOverlay {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: max(16px, env(safe-area-inset-top, 0px))
+          max(16px, env(safe-area-inset-right, 0px))
+          max(16px, env(safe-area-inset-bottom, 0px))
+          max(16px, env(safe-area-inset-left, 0px));
+        background: rgba(17, 18, 23, 0.72);
+      }
+      #identityFailureOverlay.visible {
+        display: flex;
+      }
+      .identity-failure-card {
+        width: 100%;
+        max-width: 520px;
+        max-height: 100%;
+        overflow-y: auto;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 11px;
+        box-shadow: 0 15px 42px rgba(17, 18, 23, 0.28);
+      }
+      .identity-failure-card .info-body {
+        padding: 18px 26px 24px;
+      }
+      .identity-failure-card .instruction-list {
+        margin-bottom: 16px;
+      }
+      .identity-failure-card #identityFailureRetry {
+        width: 100%;
+      }
       #quickVerifyScreen .info-box {
         max-width: 560px;
         width: 100%;
@@ -946,6 +981,33 @@
           </label>
           <button id="quickVerifyBegin" type="button" disabled>
             <span id="quickVerifyBeginLabel">Loading camera…</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="identityFailureOverlay"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="identityFailureTitle"
+      aria-describedby="identityFailureMessage"
+    >
+      <div class="identity-failure-card">
+        <div class="info-head">
+          <div class="info-eyebrow"><i></i>FOTS / FACE CHECK</div>
+          <h2 id="identityFailureTitle">Face verification failed</h2>
+          <p id="identityFailureMessage"></p>
+        </div>
+        <div class="info-body">
+          <div class="instr-label">Check your camera setup</div>
+          <ul class="instruction-list">
+            <li>✓ Make sure you are the enrolled student and the only person in view</li>
+            <li>✓ Center your full face in the preview; move closer and keep both eyes visible</li>
+            <li>✓ Use bright, even light on your face; avoid backlighting and strong shadows</li>
+          </ul>
+          <button id="identityFailureRetry" type="button">
+            Review instructions and try again
           </button>
         </div>
       </div>
