@@ -111,7 +111,7 @@ if (typeof YoloEye !== "undefined") window.YoloEye = YoloEye;
     return events;
   }
 
-  // ---------- FIXATION ----------
+
   // steps: [{x, y, ts, te}] (px, ms). Accuracy = share of frames whose gaze estimate is within tol of the dot.
   function analyzeFixation(frames, steps, o = {}) {
     const c = { ...CFG, ...o };
@@ -168,7 +168,7 @@ if (typeof YoloEye !== "undefined") window.YoloEye = YoloEye;
     };
   }
 
-  // ---------- SACCADE ----------
+
   // steps[k] for k>=1 is a jump from steps[k-1] to steps[k] (ts = the moment the dot moved).
   function analyzeSaccades(frames, steps, bubble = [], o = {}) {
     const c = { ...CFG, ...o };
@@ -242,7 +242,7 @@ if (typeof YoloEye !== "undefined") window.YoloEye = YoloEye;
     };
   }
 
-  // ---------- BLINK ----------
+  // BLINK 
   function blinkEvents(frames, gap = CFG.blink.mergeGapMs) {
     const ev = [];
     let cur = null;
@@ -301,7 +301,7 @@ if (typeof YoloEye !== "undefined") window.YoloEye = YoloEye;
     };
   }
 
-  // ---------- FALSE POSITIVES ----------
+  // FALSE POSITIVES 
   // phases: [{name, t0, t1}]. In every phase the student is doing the right thing, so any alert is a false positive.
   function analyzeFP(frames, phases, strikeEq = []) {
     const out = [];
@@ -337,7 +337,7 @@ if (typeof YoloEye !== "undefined") window.YoloEye = YoloEye;
     };
   }
 
-  // ---------- LATENCY (pipeline) ----------
+  // LATENCY 
   function analyzeLatency(frames, y0, y1) {
     const n = frames.length;
     const span = n > 1 ? frames[n - 1].t - frames[0].t : 0;
